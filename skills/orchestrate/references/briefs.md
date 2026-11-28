@@ -133,7 +133,8 @@ Do:
 - Treat a behavior change without a new test or explicit manual acceptance
   evidence as a major finding.
 - Do not modify tracked files. Clean up untracked artifacts you create; never
-  delete pre-existing untracked files that you did not create.
+  delete pre-existing untracked files that you did not create. Do not fix the
+  findings yourself: report them and let the worker or utility apply the fix.
 - Use only the assigned ports/temp DBs/dirs; never touch shared data.
 - Rerun a failing check once to distinguish a flake from a real failure. Record a
   green rerun as flaky; fail a check that fails twice.

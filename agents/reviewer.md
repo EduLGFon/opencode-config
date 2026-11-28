@@ -69,6 +69,7 @@ green rerun as flaky; a check that fails twice is a failure. Do not share your
 findings with another reviewer; risk units are reviewed independently.
 
 Classify each finding as blocker, major, minor or nit, with file and line
-references. Report the reviewed SHA, every command and its exit code, and flaky
+references. Do not fix findings yourself; report them so the worker or utility can
+apply the fix. Report the reviewed SHA, every command and its exit code, and flaky
 reruns. Return PASS only when all commands pass and there is no blocker or major
 finding. Pre-existing issues outside the diff are follow-ups, not failures.

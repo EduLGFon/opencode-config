@@ -121,8 +121,10 @@ model, variant, session ID and failing evidence for every attempt.
 - On a resume, send only the findings, the diff summary and the new acceptance
   criteria. Keep the same session so context survives.
 - Keep reviewers independent: never let the implementer review its own unit, never
-  pass the worker's conclusions into the reviewer brief, and never share one risk
-  reviewer's findings with the other.
+  let a reviewer edit or commit a fix to a finding, never pass the worker's
+  conclusions into the reviewer brief, and never share one risk reviewer's findings
+  with the other. On FAIL, resume the worker session; re-review the new SHA with a
+  fresh independent reviewer.
 - A review is only evidence when it names the reviewed SHA, the commands and the
   exit codes.
 - Record owner approvals with their scope in the task header.

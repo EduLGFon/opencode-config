@@ -130,6 +130,23 @@ the unit. Record them in the report and do not let them expand the unit's scope.
 Behavior changes with no test are not follow-ups; they are major findings inside
 the unit.
 
+## 9. Reviewer FAIL handling
+
+The reviewer stays read-only and never commits. On FAIL:
+
+1. Resume the same worker session with the findings and the failing commands. Do
+   not launch a fresh worker; the resume keeps the implementation context and costs
+   one implementation call.
+2. Route purely mechanical findings (format, lint, rename, typo) to `utility` with a
+   narrow brief instead of a full worker.
+3. Commit the fix, then re-review the new SHA with a fresh independent reviewer.
+   The reviewer that found the defect never approves its own fix.
+
+This keeps one implementation call plus one review call per round. Letting the
+reviewer edit would add a writer to the review path, break SHA pinning, and, for
+risk units, leak one reviewer's findings into the worktree before the second
+independent reviewer sees it.
+
 ## G2 checklist
 
 - [ ] `gate.py unit` PASS (mechanical checks below)

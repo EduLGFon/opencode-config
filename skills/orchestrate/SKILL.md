@@ -225,6 +225,11 @@ Detailed G2 procedure: `references/verification.md`.
    issues are follow-ups.
 6. G2 is mandatory. A failing check or major finding is a failed attempt: escalate,
    never merge.
+7. On reviewer FAIL, resume the same worker session with the findings and failing
+   commands; do not launch a fresh worker. Purely mechanical findings (format,
+   lint, rename) may go to `utility` with a narrow brief. The reviewer stays
+   read-only and never commits. Re-review the new SHA with a fresh independent
+   reviewer.
 
 ## 6. Escalate
 
