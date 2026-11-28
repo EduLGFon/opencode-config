@@ -182,6 +182,23 @@ class BriefTestCase(unittest.TestCase):
         self.assertIn("both must return PASS", out)
         self.assertIn("any disagreement is FAIL", out)
 
+    def test_reviewer_brief_normal_risk_scopes_checks(self):
+        slug = self.make_manifest({"u1": self.worker_fields(worker_sha="def5678")})
+        code, out, err = self.run_brief(["--task", slug, "--unit", "u1", "--role", "reviewer"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("Context packet: checkout module lives", out)
+        self.assertIn("Review the diff only", out)
+        self.assertIn("Do not run the full suite by default", out)
+
+    def test_reviewer_brief_risk_unit_requires_full_suite(self):
+        slug = self.make_manifest(
+            {"u1": self.worker_fields(risk="security", worker_sha="def5678")}
+        )
+        code, out, err = self.run_brief(["--task", slug, "--unit", "u1", "--role", "reviewer"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("full test suite", out)
+        self.assertNotIn("Do not run the full suite by default", out)
+
     def test_reviewer_brief_model_flags_fill_missing_implementer(self):
         fields = self.worker_fields(worker_sha="def5678")
         del fields["model"]

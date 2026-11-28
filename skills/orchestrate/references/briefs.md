@@ -93,6 +93,8 @@ Rules for the orchestrator:
   returned JSON with `task.py report`.
 - Give every unit the same context packet path when one exists. It replaces repeated
   exploration and repeated context in each brief.
+- For normal-risk units, put the scoped test invocation in acceptance (the changed
+  test file or package), not the full suite. Reserve the full suite for risk units.
 
 ## Reviewer brief
 
@@ -122,9 +124,12 @@ Do:
   BLOCKED; do not run a non-independent review.
 - Inspect the diff <base>..<reviewed SHA> and the changed files. Do not re-read the
   whole repository unless the diff requires it. Never trust the implementer's report.
-- Run the project's build, format (check mode), lint/analyze and test commands
-  yourself. For normal-risk units, target the changed tests and their nearest
-  dependants; for risk units run the full suite.
+- Normal-risk units: review the diff only. Do not run the full suite by default; run
+  the changed tests and their nearest dependants, and a format/lint check scoped to
+  the changed files where the tool supports it. Widen to a package or full suite only
+  when a changed shared file can affect it, and say why in the report.
+- Risk units (security, persistent-data, public-api): run the full build, format
+  (check mode), lint/analyze and full test suite.
 - Treat a behavior change without a new test or explicit manual acceptance
   evidence as a major finding.
 - Do not modify tracked files. Clean up untracked artifacts you create; never

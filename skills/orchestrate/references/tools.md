@@ -94,7 +94,7 @@ smoke test. A failed post-merge check reverts the merge with a new commit.
 ## `plan.py` and `brief.py` — T4
 
 ```text
-plan.py plan SPEC.json [--json] [--write] [--force] [--max-concurrency 8]
+plan.py plan SPEC.json [--json] [--write] [--force] [--max-concurrency 8] [--context PATH]
 plan.py brief --task SLUG --unit UID --role worker|reviewer|explore|utility \
   [--model MODEL#VARIANT] [--implementer-family FAMILY] [--out PATH]
 ```
@@ -102,8 +102,10 @@ plan.py brief --task SLUG --unit UID --role worker|reviewer|explore|utility \
 `plan` validates the unit graph, rejects cycles, unknown dependencies and overlapping
 owned paths, packs topological waves under the concurrency cap, and estimates cost
 from optional token estimates. `--write` creates the manifest and units; the default
-is a dry run. `brief` renders a self-contained brief with the `pwd` assertion,
-owned paths, constraints, acceptance and the structured report contract.
+is a dry run. `--context PATH` fills any unit that has no context with the shared
+context packet path, so one explore pass covers the whole task. `brief` renders a
+self-contained brief with the `pwd` assertion, owned paths, constraints, acceptance
+and the structured report contract.
 
 ## `validate-models.py` — catalog check
 

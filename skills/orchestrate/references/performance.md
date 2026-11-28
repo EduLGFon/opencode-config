@@ -110,16 +110,18 @@ PASS. Use `tasklib.required_reviews` / `approved_review_families` to gate PASS.
 
 All figures are planning estimates, not measured facts.
 
-## 9. Quick wins to adopt now
+## 9. Adopted quick wins
 
-- [ ] `task.py init` + `add-unit` to replace the hand-written ledger (`tasklib` manifest).
-- [ ] `task.py report` to ingest structured worker/reviewer reports instead of prose.
-- [ ] `task.py check` as the gate runner before G2/G4.
-- [ ] Add a `context` field (path to context packet) to unit templates and briefs.
-- [ ] `scripts/watch.py` (stall/rate-limit exit codes) plus `task.py status` each turn.
-- [ ] Cap findings in reviewer brief template (minors/nits <= 5).
-- [ ] Evidence directory for full logs; summaries in reports.
-- [ ] Single explore pass producing the context packet.
+- [x] `task.py init` + `add-unit` to replace the hand-written ledger (`tasklib` manifest).
+- [x] `task.py report` to ingest structured worker/reviewer reports instead of prose.
+- [x] `task.py check` as the gate runner before G2/G4.
+- [x] `context` field (path to the shared context packet) in units, briefs and `plan.py plan --context`.
+- [x] `scripts/watch.py` (stall/rate-limit exit codes) plus `task.py status` each turn.
+- [x] Cap findings in reviewer brief template (minors/nits <= 5).
+- [x] Evidence directory for full logs; summaries in reports.
+- [x] Single explore pass producing the context packet.
+- [x] Diff-only review for normal-risk units; full suite for risk units.
+- [x] Skip re-review when `range-diff` shows `=` only.
 
 ## 10. Do not do
 

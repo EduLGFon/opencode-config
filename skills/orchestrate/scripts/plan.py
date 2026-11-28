@@ -396,6 +396,10 @@ def resolve_concurrency(args: argparse.Namespace, spec: dict) -> int:
 
 def cmd_plan(args: argparse.Namespace) -> int:
     spec = load_spec(args.spec)
+    if args.context:
+        for unit in spec.get("units") or []:
+            if isinstance(unit, dict) and not unit.get("context"):
+                unit["context"] = args.context
     max_concurrency = resolve_concurrency(args, spec)
     plan_data = build_plan(spec, max_concurrency)
     manifest_path: Path | None = None
@@ -432,6 +436,11 @@ def build_parser() -> argparse.ArgumentParser:
     plan_cmd.add_argument("--json", action="store_true", help="print the plan as JSON")
     plan_cmd.add_argument("--write", action="store_true", help="create the task manifest")
     plan_cmd.add_argument("--force", action="store_true", help="overwrite an existing manifest")
+    plan_cmd.add_argument(
+        "--context",
+        metavar="PATH",
+        help="fill empty unit context with this shared context packet path",
+    )
     plan_cmd.add_argument(
         "--max-concurrency",
         type=int,

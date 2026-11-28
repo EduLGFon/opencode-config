@@ -52,7 +52,12 @@ git range-diff <old-base>..<reviewed> <new-base>..<rebased>
 ```
 
 Require the unit commit to show `=` (patch unchanged). Any `!`, `-` or `+` means
-the conflict resolution changed the patch and the reviewer must re-review. Do not
+the conflict resolution changed the patch and the reviewer must re-review. When
+`range-diff` shows `=` for every commit, do not re-review: rerun the unit's checks,
+record that the review carries over, and merge the rebased SHA. A clean rebase must
+not cost a second reviewer session.
+
+Do not
 use `git diff <reviewed> <rebased>` as the check: it includes the target's new
 commits and is non-empty whenever the target advanced.
 
@@ -132,7 +137,7 @@ Before each merge:
 - [ ] G2 passed for this unit
 - [ ] `gate.py premerge` PASS; serial lock acquired
 - [ ] shared state re-checked; target clean and attributable
-- [ ] rebase done if needed; `git range-diff` shows `=`
+- [ ] rebase done if needed; `git range-diff` shows `=`, so no re-review is needed
 - [ ] checks rerun after rebase
 - [ ] reviewed/rebased unit tip is an ancestor of the merge
 - [ ] merge adds only this unit's diff

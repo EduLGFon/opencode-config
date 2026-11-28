@@ -101,9 +101,12 @@ The reviewer must:
 - confirm `git rev-parse HEAD` equals the reviewed SHA
 - inspect the diff and changed files; do not re-read the whole repository unless
   the diff requires it
-- run the build, format in check mode, lint/analyze and tests; for normal-risk units
-  target the changed tests and their nearest dependants, for risk units run the
-  full suite
+- normal-risk units are diff-only: run the changed tests and their nearest
+  dependants, plus a format/lint check scoped to the changed files where possible;
+  widen to a package or full suite only when a changed shared file can affect it,
+  and state why
+- risk units (security, persistent-data, public-api) run the full build, format in
+  check mode, lint/analyze and full test suite
 - treat a behavior change without a new test or explicit manual acceptance
   evidence as a major finding
 - leave tracked files unchanged and clean the artifacts it creates
@@ -138,8 +141,9 @@ the unit.
 - [ ] no secret paths; templates scanned without opening secrets
 - [ ] check resources isolated or serialized
 - [ ] reviewer model family differs from the implementer's and respects the task model policy
-- [ ] build, format check, lint/analyze and tests pass
+- [ ] risk-appropriate checks pass: scoped for normal, full suite for risk units
 - [ ] behavior changes covered by tests or explicit manual evidence
 - [ ] reviewer PASS, no blocker or major, evidence includes commands and exit codes
+- [ ] review scope matched risk: diff-only for normal, full suite for risk units
 - [ ] flakes recorded, not silently passed
 - [ ] out-of-scope findings moved to follow-ups

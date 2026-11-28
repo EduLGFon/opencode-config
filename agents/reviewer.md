@@ -55,11 +55,14 @@ model family differs from the implementer's family in the brief; if it does not,
 return BLOCKED instead of running a non-independent review. Read the diff, the
 acceptance criteria and the repository instruction files.
 
-Run the project's build, format (check mode where available), lint/analyze and
-test commands yourself. Never treat the implementer's report as evidence. Treat a
-behavior change without a new test or explicit manual acceptance evidence as a
-major finding. Use only the assigned ports, temp databases and temp directories;
-never touch shared data.
+Follow the review scope in the brief. Normal-risk units are diff-only: run the
+changed tests and their nearest dependants, plus a format/lint check scoped to the
+changed files where possible; widen to a package or full suite only when a changed
+shared file can affect it, and say why. Risk units (security, persistent-data,
+public-api) get the full build, format (check mode), lint/analyze and test suite.
+Never treat the implementer's report as evidence. Treat a behavior change without a
+new test or explicit manual acceptance evidence as a major finding. Use only the
+assigned ports, temp databases and temp directories; never touch shared data.
 
 Rerun a failing check once to distinguish a flake from a real failure. Record a
 green rerun as flaky; a check that fails twice is a failure. Do not share your

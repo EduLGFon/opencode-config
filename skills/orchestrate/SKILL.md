@@ -73,10 +73,18 @@ Investigate (delegate to `explore`) → plan → design contracts → implement
    drift, refresh from the `models` tool before choosing.
 5. Read the repo instruction files and copy the exact build, format, lint and test
    commands into the unit acceptance and the context packet. Never invent commands.
+   For normal-risk units record the scoped invocation (changed tests or package);
+   reserve the full suite for risk units.
 6. Partition into units. Parallel always: launch every independent unit at once.
    Use one unit only when genuinely indivisible. Aim for ≤400 changed lines and
-   ≤10 files per unit; split larger work unless mechanical. Put true dependencies
-   in a later wave and isolate test resources per worktree.
+   ≤10 files per unit; split larger work unless mechanical. Merge tiny related
+   edits into one unit rather than one unit per file. Put true dependencies in a
+   later wave and isolate test resources per worktree.
+7. One explore pass for the whole task writes the context packet
+   `/tmp/opencode/orchestrate/<slug>/context.md`: exact commands, layout,
+   conventions, contracts, owned-path map and hazards. Record it on every unit with
+   `--context` (or `plan.py plan --context <path>`). Never spawn an explorer per
+   unit and never paste the same facts into every brief.
 
 ## 2. Split, ownership and ledger
 
@@ -175,9 +183,9 @@ Rules:
 2. Generate the brief with
    `plan.py brief --task <slug> --unit <unit> --role worker [--model ...]`.
    It is self-contained: objective, worktree, base and branch, owned paths,
-   contracts, depends-on, context, constraints, acceptance, forbidden actions and
-   the structured report contract. Include the `pwd` assertion. The `subagent` tool
-   has no working-directory parameter: every shell call must pass
+   contracts, depends-on, context packet, constraints, acceptance, forbidden
+   actions and the structured report contract. Include the `pwd` assertion. The
+   `subagent` tool has no working-directory parameter: every shell call must pass
    `workdir=<worktree>` or start with `cd <worktree> &&`.
 3. Launch `worker` with the chosen model and variant. Launch every independent
    worker at once. Do not poll. Record the model, tier, session and outcome with
@@ -207,8 +215,11 @@ Detailed G2 procedure: `references/verification.md`.
    `credentials.*`, `service-account*.json`). Allow `.env.example`, `.env.sample`
    and `.env.template`, but still scan their added lines. Scan only non-secret added
    lines; redact output. Never open secrets.
-5. Reviewer: read-only, explicit different family, build/format check/lint/test,
-   evidence with commands and exit codes. PASS means no blocker and no major. A
+5. Reviewer: read-only, explicit different family. Normal-risk units get a
+   diff-only review: changed tests and their nearest dependants plus a scoped
+   format/lint check, no full-repo read and no full suite by default. Security,
+   persistent-data and public-api units get the full build/format/lint/test suite.
+   Evidence with commands and exit codes. PASS means no blocker and no major. A
    behavior change without a test or explicit manual acceptance evidence is a major
    finding. Rerun a failing check once for flakes; fail if it repeats. Out-of-scope
    issues are follow-ups.
@@ -256,7 +267,8 @@ Detailed G3/G4 procedure: `references/integration.md`.
    Prefer the exact reviewed SHA. If a rebase changes the SHA, rerun checks and
    compare the patches with
    `git range-diff <old-base>..<reviewed> <new-base>..<rebased>`. The unit commit
-   must show `=`; any `!`, `-` or `+` means re-review.
+   must show `=`; any `!`, `-` or `+` means re-review. When every commit shows `=`,
+   skip the re-review: rerun checks, record that the review carries over, and merge.
 4. Verify the reviewed SHA is an ancestor of the merge
    (`git merge-base --is-ancestor <reviewed> <merge>`) and that the merge adds only
    the unit's diff. Conflicts go to the unit's worker session; the orchestrator may

@@ -320,6 +320,27 @@ class PlanTestCase(unittest.TestCase):
             manifest["units"]["u1"]["model"], "opencode/beam-free#high"
         )
 
+    def test_context_flag_fills_empty_units_only(self):
+        spec = self.make_spec(
+            [
+                base_unit("u1", context=""),
+                base_unit("u2", owned_paths=["src/other.ts"], context="unit specific"),
+            ]
+        )
+        code, out, err = self.run_plan(
+            [
+                "plan",
+                self.write_spec(spec),
+                "--write",
+                "--context",
+                "/tmp/pkt/context.md",
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        manifest = tasklib.load(spec["task"])
+        self.assertEqual(manifest["units"]["u1"]["context"], "/tmp/pkt/context.md")
+        self.assertEqual(manifest["units"]["u2"]["context"], "unit specific")
+
     def test_write_json_includes_manifest_path(self):
         spec = self.make_spec([base_unit("u1")])
         code, out, err = self.run_plan(["plan", self.write_spec(spec), "--json", "--write"])

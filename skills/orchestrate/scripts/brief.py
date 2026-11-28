@@ -312,6 +312,21 @@ def render_worker(ctx: dict) -> str:
     return finish(lines)
 
 
+def review_check_scope(ctx: dict) -> str:
+    """Normal-risk units get a diff-scoped review; risk classes get the full suite."""
+    if ctx["reviews_needed"] > 1:
+        return (
+            "Run the full build, format (check mode), lint/analyze and full test suite\n"
+            "  yourself; this is a risk unit."
+        )
+    return (
+        "Review the diff only. Do not run the full suite by default: run the changed\n"
+        "  tests and their nearest dependants, and a format/lint check scoped to the\n"
+        "  changed files where the tool supports it. Widen to a broader build or suite\n"
+        "  only when a changed shared file can affect it; state why in the report."
+    )
+
+
 def render_reviewer(ctx: dict) -> str:
     if ctx["reviews_needed"] > 1:
         risk_rule = (
@@ -342,6 +357,7 @@ def render_reviewer(ctx: dict) -> str:
         f"Depends on: {', '.join(ctx['depends_on']) or 'none'}",
         f"Contracts: {'; '.join(ctx['contracts']) or 'none'}",
         f"Resource isolation: {ctx['resource_isolation'] or 'none'}",
+        f"Context packet: {ctx['context'] or '(none provided; use the diff only)'}",
         "Owned paths:",
     ]
     lines.extend(f"- {path}" for path in ctx["owned_paths"])
@@ -356,7 +372,7 @@ def render_reviewer(ctx: dict) -> str:
             "  BLOCKED; do not run a non-independent review.",
             f"- Inspect the diff {ctx['base']}..{ctx['worker_sha']} and the changed files; do not",
             "  re-read the whole repo. Never trust the implementer's report.",
-            "- Run the project's build, format (check mode), lint/analyze and test commands yourself.",
+            f"- {review_check_scope(ctx)}",
             "- Treat a behavior change without a new test or explicit manual acceptance evidence as",
             "  a major finding.",
             "- Do not modify tracked files. Clean up untracked artifacts you create; never delete",
