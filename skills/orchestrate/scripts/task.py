@@ -169,6 +169,38 @@ def cmd_call(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_rate_limit(args: argparse.Namespace) -> int:
+    manifest = load(args.task)
+    unit = manifest.get("units", {}).get(args.unit)
+    if unit is None:
+        raise ValueError(f"unknown unit: {args.unit}")
+    if not args.error or not tasklib.RATE_RE.search(args.error):
+        raise ValueError(
+            "error text does not look like a rate limit (expected 429, "
+            "rate limit, quota, too many requests or resource_exhausted)"
+        )
+    model = args.model or unit.get("model")
+    tier = args.tier
+    if tier is None:
+        tier = tasklib.model_tier(model) if model else 0
+    call = tasklib.add_call(
+        manifest,
+        args.unit,
+        args.role,
+        model,
+        int(tier),
+        "error",
+        session=args.session or unit.get("session"),
+        error=args.error,
+    )
+    tasklib.save(args.task, manifest)
+    tasklib.append_event(
+        args.task, {"type": "rate_limit", "unit": args.unit, "model": model}
+    )
+    dump(call)
+    return 0
+
+
 def cmd_report(args: argparse.Namespace) -> int:
     if bool(args.file) == bool(args.json):
         raise ValueError("pass exactly one of --file or --json")
@@ -319,6 +351,16 @@ def build_parser() -> argparse.ArgumentParser:
     call.add_argument("--tokens-out", type=int, default=0)
     call.add_argument("--error")
     call.set_defaults(func=cmd_call)
+
+    rate = sub.add_parser("rate-limit", help="record a rate-limit error for one unit")
+    rate.add_argument("--task", required=True)
+    rate.add_argument("--unit", required=True)
+    rate.add_argument("--model", help="defaults to the unit model")
+    rate.add_argument("--tier", type=int, choices=(0, 1, 2, 3), help="defaults to the model tier")
+    rate.add_argument("--role", default="worker", choices=sorted(tasklib.ROLES))
+    rate.add_argument("--session")
+    rate.add_argument("--error", required=True, help="provider error text mentioning the limit")
+    rate.set_defaults(func=cmd_rate_limit)
 
     report = sub.add_parser("report", help="validate and ingest a structured report")
     report.add_argument("--task", required=True)

@@ -1,0 +1,501 @@
+#!/usr/bin/env python3
+"""Live subagent supervision for orchestration tasks.
+
+Wraps `opencode api` (method-path form) so the orchestrator can observe and stop
+only the sessions its own task launched. Read-only except for `interrupt` and
+`cancel-job`, which are scoped to sessions recorded in the task manifest.
+
+Examples:
+    supervise.py status --task demo
+    supervise.py status --task demo --json --unit u1
+    supervise.py probe --task demo --record
+    supervise.py interrupt --task demo --unit u1 --reason "rate limited, retrying"
+    supervise.py cancel-job --task demo --job sh_abc123
+
+`OPENCODE_LOG` overrides the server log path (tests and custom locations).
+`ORCHESTRATE_ROOT` overrides the task root, as with the other scripts.
+
+Exit codes: 0 ok (probe: nothing rate limited), 1 probe found rate limits,
+2 usage error, API failure or scope refusal.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+import tasklib
+
+API_TIMEOUT = 30
+LOG_LINES_DEFAULT = 5000
+LOG_WINDOW_MIN = 30
+
+TS_RE = re.compile(r"timestamp=([0-9T:\-.]+Z)")
+
+
+def log_path() -> Path:
+    override = os.environ.get("OPENCODE_LOG")
+    if override:
+        return Path(override)
+    return Path.home() / ".local" / "share" / "opencode" / "log" / "opencode.log"
+
+
+def api(method: str, path: str, params: dict | None = None, data: object = None) -> object:
+    """Call `opencode api <method> <path>` and return the `data` payload."""
+    cmd = ["opencode", "api", method] + ([path] if path else [])
+    for key, value in (params or {}).items():
+        cmd += ["--param", f"{key}={value}"]
+    if data is not None:
+        cmd += ["--data", json.dumps(data)]
+    try:
+        proc = subprocess.run(cmd, text=True, capture_output=True, timeout=API_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise RuntimeError(f"opencode api failed: {error}")
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip().splitlines()
+        raise RuntimeError(f"opencode api {method} {path} failed: {detail[-1] if detail else proc.returncode}")
+    try:
+        payload = json.loads(proc.stdout or "{}")
+    except json.JSONDecodeError as error:
+        raise RuntimeError(f"opencode api {method} {path} returned invalid JSON: {error}")
+    if isinstance(payload, dict) and set(payload) == {"data"}:
+        return payload["data"]
+    return payload
+
+
+def known_sessions(manifest: dict) -> dict[str, str]:
+    """Map session ID to unit ID for every session the task recorded."""
+    return {
+        unit["session"]: uid
+        for uid, unit in (manifest.get("units") or {}).items()
+        if unit.get("session")
+    }
+
+
+def check_scope(manifest: dict, session: str, allow_foreign: bool) -> str | None:
+    """Return the owning unit ID, or refuse a foreign session."""
+    owner = known_sessions(manifest).get(session)
+    if owner or allow_foreign:
+        return owner
+    raise ValueError(
+        f"session {session} is not recorded in task {manifest.get('task')!r}; "
+        "refusing to touch a session this task did not launch "
+        "(pass --allow-foreign to override)"
+    )
+
+
+def parent_chain(session: str, depth: int = 12) -> list[str]:
+    """Walk a session's ancestry via the API; returns [session, parent, ...]."""
+    chain = [session]
+    current = session
+    for _ in range(depth):
+        try:
+            info = api("session.get", "", {"sessionID": current})
+        except RuntimeError:
+            break
+        parent = info.get("parentID") if isinstance(info, dict) else None
+        if not parent or parent in chain:
+            break
+        chain.append(parent)
+        current = parent
+    return chain
+
+
+def check_caller(session: str, caller: str | None) -> None:
+    """Refuse when the target session is outside the caller's subtree."""
+    if not caller or caller == session:
+        return
+    chain = parent_chain(session)
+    if caller not in chain:
+        raise ValueError(
+            f"session {session} is not in the caller's subtree (caller {caller}, "
+            f"chain {' -> '.join(chain)}); pass --allow-foreign to override"
+        )
+
+
+def tail_lines(path: Path, limit: int) -> list[str]:
+    """Read the last `limit` lines of a file without loading it whole."""
+    try:
+        with path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            chunk = 65536
+            data = b""
+            while len(data.splitlines()) <= limit and size > 0:
+                step = min(chunk, size)
+                size -= step
+                handle.seek(size)
+                data = handle.read(step) + data
+                if size == 0:
+                    break
+    except OSError as error:
+        raise RuntimeError(f"cannot read log {path}: {error}")
+    return data.decode("utf-8", "replace").splitlines()[-limit:]
+
+
+def log_hits(session: str, lines: int, window_min: int) -> list[dict]:
+    """Rate-limit log lines for one session inside the time window."""
+    path = log_path()
+    if not path.exists():
+        return []
+    now = datetime.now(timezone.utc)
+    hits = []
+    for line in tail_lines(path, lines):
+        if session not in line or not tasklib.RATE_RE.search(line):
+            continue
+        match = TS_RE.search(line)
+        at = tasklib.parse_time(match.group(1)) if match else None
+        if at and (now - at).total_seconds() > window_min * 60:
+            continue
+        hits.append({"at": match.group(1) if match else None, "line": line[-300:]})
+    return hits
+
+
+def session_live(session: str) -> dict:
+    """Live state for one session: running flag, model, parent, activity."""
+    try:
+        active = api("get", "/api/session/active")
+    except RuntimeError as error:
+        return {"session": session, "live": "unknown", "error": str(error)}
+    running = isinstance(active, dict) and session in active
+    try:
+        info = api("session.get", "", {"sessionID": session})
+    except RuntimeError as error:
+        return {
+            "session": session,
+            "live": "running" if running else "unknown",
+            "error": str(error),
+        }
+    if not isinstance(info, dict):
+        return {"session": session, "live": "running" if running else "unknown"}
+    model = info.get("model") or {}
+    time = info.get("time") or {}
+    return {
+        "session": session,
+        "live": "running" if running else "idle",
+        "model": f"{model.get('providerID')}/{model.get('id')}#{model.get('variant') or 'none'}"
+        if model.get("id")
+        else None,
+        "parent": info.get("parentID"),
+        "agent": info.get("agent"),
+        "title": info.get("title"),
+        "busy": time.get("busy"),
+        "idle": time.get("idle"),
+        "cost": info.get("cost"),
+    }
+
+
+def message_hits(session: str, limit: int = 5) -> list[dict]:
+    """Recent session messages matching the rate-limit pattern."""
+    try:
+        messages = api("get", f"/api/session/{session}/message")
+    except RuntimeError:
+        return []
+    if not isinstance(messages, list):
+        return []
+    hits = []
+    for message in messages[-limit:]:
+        text = json.dumps(message)
+        if tasklib.RATE_RE.search(text):
+            hits.append(
+                {
+                    "id": message.get("id") if isinstance(message, dict) else None,
+                    "excerpt": text[-300:],
+                }
+            )
+    return hits
+
+
+# ------------------------------------------------------------------ commands
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    manifest = tasklib.load(args.task)
+    units = manifest.get("units") or {}
+    if args.unit:
+        if args.unit not in units:
+            print(f"ERROR: unknown unit: {args.unit}", file=sys.stderr)
+            return 2
+        targets = {args.unit: units[args.unit]}
+    else:
+        targets = units
+    try:
+        jobs = api("get", "/api/experimental/job")
+    except RuntimeError as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 2
+    if not isinstance(jobs, list):
+        jobs = []
+    rows = []
+    for uid, unit in sorted(targets.items()):
+        session = unit.get("session")
+        if not session:
+            rows.append(
+                {
+                    "unit": uid,
+                    "state": unit.get("state"),
+                    "model": unit.get("model"),
+                    "session": None,
+                    "live": "unrecorded",
+                    "jobs": [],
+                }
+            )
+            continue
+        live = session_live(session)
+        owned = [
+            {"id": job.get("id"), "kind": job.get("kind"), "status": job.get("status")}
+            for job in jobs
+            if job.get("sessionID") == session or job.get("childSessionID") == session
+        ]
+        rows.append(
+            {
+                "unit": uid,
+                "state": unit.get("state"),
+                "model": unit.get("model"),
+                "session": session,
+                "live": live.get("live"),
+                "live_model": live.get("model"),
+                "jobs": owned,
+            }
+        )
+    result = {"task": args.task, "rows": rows}
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        for row in rows:
+            jobs_text = (
+                ", ".join(f"{j['kind']}:{j['id']}:{j['status']}" for j in row["jobs"])
+                or "no jobs"
+            )
+            print(
+                f"{row['unit']:<12} state={row['state']:<16} "
+                f"session={row['session'] or '-'} live={row['live']} jobs=[{jobs_text}]"
+            )
+    return 0
+
+
+def cmd_probe(args: argparse.Namespace) -> int:
+    manifest = tasklib.load(args.task)
+    units = manifest.get("units") or {}
+    if args.unit:
+        if args.unit not in units:
+            print(f"ERROR: unknown unit: {args.unit}", file=sys.stderr)
+            return 2
+        targets = {args.unit: units[args.unit]}
+    else:
+        targets = {uid: u for uid, u in units.items() if u.get("session")}
+    rows = []
+    limited = 0
+    for uid, unit in sorted(targets.items()):
+        session = unit.get("session")
+        live = session_live(session)
+        logs = log_hits(session, args.log_lines, args.log_window)
+        messages = message_hits(session)
+        is_limited = bool(logs or messages)
+        limited += 1 if is_limited else 0
+        rows.append(
+            {
+                "unit": uid,
+                "session": session,
+                "model": live.get("model") or unit.get("model"),
+                "live": live.get("live"),
+                "rate_limited": is_limited,
+                "log_hits": len(logs),
+                "message_hits": len(messages),
+                "evidence": (logs + messages)[:3],
+            }
+        )
+    if args.record:
+        for row in rows:
+            if not row["rate_limited"]:
+                continue
+            unit = units[row["unit"]]
+            role = (
+                "reviewer"
+                if unit.get("state") in ("review_ready", "reviewing", "changes_requested")
+                else "worker"
+            )
+            model = row["model"] or unit.get("model")
+            tasklib.add_call(
+                manifest,
+                row["unit"],
+                role,
+                model,
+                tasklib.model_tier(model) if model else 0,
+                "error",
+                session=row["session"],
+                error=f"Rate limit detected live ({row['log_hits']} log, {row['message_hits']} message hits)",
+            )
+        tasklib.save(args.task, manifest)
+        tasklib.append_event(
+            args.task, {"type": "probe", "limited": limited, "recorded": True}
+        )
+    by_model: dict[str, dict] = {}
+    for row in rows:
+        key = row["model"] or "unknown"
+        entry = by_model.setdefault(key, {"model": key, "sessions": 0, "limited": 0})
+        entry["sessions"] += 1
+        entry["limited"] += 1 if row["rate_limited"] else 0
+    result = {"task": args.task, "limited": limited, "rows": rows, "by_model": sorted(by_model.values(), key=lambda e: e["model"])}
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        for row in rows:
+            flag = "RATE LIMITED" if row["rate_limited"] else "ok"
+            print(
+                f"{row['unit']:<12} {row['model'] or '-':<40} live={row['live']:<8} {flag}"
+            )
+        for entry in result["by_model"]:
+            if entry["limited"]:
+                print(
+                    f"model {entry['model']}: {entry['limited']}/{entry['sessions']} sessions limited; "
+                    f"{tasklib.suggest_fallback(entry['model'], manifest.get('policy', {}).get('name', 'default'))}"
+                )
+    return 1 if limited else 0
+
+
+def cmd_interrupt(args: argparse.Namespace) -> int:
+    manifest = tasklib.load(args.task)
+    if args.unit:
+        unit = (manifest.get("units") or {}).get(args.unit)
+        if unit is None:
+            print(f"ERROR: unknown unit: {args.unit}", file=sys.stderr)
+            return 2
+        session = unit.get("session")
+        if not session:
+            print(f"ERROR: unit {args.unit} has no recorded session", file=sys.stderr)
+            return 2
+    else:
+        session = args.session
+    try:
+        check_scope(manifest, session, args.allow_foreign)
+        if not args.allow_foreign:
+            check_caller(session, args.caller)
+    except ValueError as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 2
+    try:
+        result = api("post", f"/api/session/{session}/interrupt")
+    except RuntimeError as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 2
+    unit_id = known_sessions(manifest).get(session) or args.unit
+    manifest = tasklib.load(args.task)
+    tasklib.add_call(
+        manifest,
+        unit_id,
+        "worker",
+        None,
+        0,
+        "interrupted",
+        session=session,
+        error=args.reason,
+    )
+    tasklib.save(args.task, manifest)
+    tasklib.append_event(
+        args.task, {"type": "interrupt", "unit": unit_id, "session": session, "reason": args.reason}
+    )
+    print(json.dumps({"session": session, "result": result}))
+    return 0
+
+
+def cmd_cancel_job(args: argparse.Namespace) -> int:
+    manifest = tasklib.load(args.task)
+    try:
+        jobs = api("get", "/api/experimental/job")
+    except RuntimeError as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 2
+    if not isinstance(jobs, list):
+        jobs = []
+    known = known_sessions(manifest)
+    target = next((job for job in jobs if job.get("id") == args.job), None)
+    if target is None:
+        print(f"ERROR: job {args.job} not found", file=sys.stderr)
+        return 2
+    owned = target.get("sessionID") in known or target.get("childSessionID") in known
+    if not owned and not args.allow_foreign:
+        print(
+            f"ERROR: job {args.job} belongs to no session recorded in task "
+            f"{args.task!r}; pass --allow-foreign to override",
+            file=sys.stderr,
+        )
+        return 2
+    if not args.allow_foreign and args.caller:
+        for ses in (target.get("sessionID"), target.get("childSessionID")):
+            if ses:
+                try:
+                    check_caller(ses, args.caller)
+                except ValueError as error:
+                    print(f"ERROR: {error}", file=sys.stderr)
+                    return 2
+    try:
+        result = api("post", f"/api/experimental/job/{args.job}/cancel")
+    except RuntimeError as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 2
+    tasklib.append_event(args.task, {"type": "cancel_job", "job": args.job})
+    print(json.dumps({"job": args.job, "result": result}))
+    return 0
+
+
+# ------------------------------------------------------------------ CLI
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    status = sub.add_parser("status", help="live state of task sessions and jobs")
+    status.add_argument("--task", required=True)
+    status.add_argument("--unit")
+    status.add_argument("--json", action="store_true")
+    status.set_defaults(func=cmd_status)
+
+    probe = sub.add_parser("probe", help="detect live rate limits for task sessions")
+    probe.add_argument("--task", required=True)
+    probe.add_argument("--unit")
+    probe.add_argument("--json", action="store_true")
+    probe.add_argument("--log-lines", type=int, default=LOG_LINES_DEFAULT)
+    probe.add_argument("--log-window", type=int, default=LOG_WINDOW_MIN)
+    probe.add_argument("--record", action="store_true", help="record hits as rate-limit calls")
+    probe.set_defaults(func=cmd_probe)
+
+    interrupt = sub.add_parser("interrupt", help="interrupt one task session")
+    interrupt.add_argument("--task", required=True)
+    group = interrupt.add_mutually_exclusive_group(required=True)
+    group.add_argument("--unit")
+    group.add_argument("--session")
+    interrupt.add_argument("--reason", required=True)
+    interrupt.add_argument("--caller", help="calling session; target must be in its subtree")
+    interrupt.add_argument("--allow-foreign", action="store_true")
+    interrupt.set_defaults(func=cmd_interrupt)
+
+    cancel = sub.add_parser("cancel-job", help="cancel one background job")
+    cancel.add_argument("--task", required=True)
+    cancel.add_argument("--job", required=True)
+    cancel.add_argument("--caller", help="calling session; job must be in its subtree")
+    cancel.add_argument("--allow-foreign", action="store_true")
+    cancel.set_defaults(func=cmd_cancel_job)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args)
+    except (ValueError, FileNotFoundError, json.JSONDecodeError, OSError) as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

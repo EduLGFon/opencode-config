@@ -90,10 +90,10 @@ manifest into the product repository.
 | `target` | Product repo, integration ref and the start SHA. Worktrees must branch from it. |
 | `policy` | `default` (tiers 0-1, `max_tier` 1) or `tier2-only` (`max_tier` 2); `max_tier` and `allow_free` are derived and validated. Tier 2/3 under `default` need a recorded owner approval. |
 | `budget` | Optional USD ceiling. `spent_usd` is computed from recorded calls and model prices. |
-| `approvals` | Owner decisions with scope: tier 3, policy lift, force removal, non-git work. |
+| `approvals` | Owner decisions with scope: tier 2/3, policy lift, force removal, non-git work. |
 | `contracts` | Shared files and their hashes at task start; a change stops affected units. |
-| `units` | One outcome, one worktree, one writer. `owned_paths` must not overlap. |
-| `calls` | Every model invocation or resume, free or paid, with outcome and tokens. |
+| `units` | One outcome, one worktree, one writer. `owned_paths` must not overlap. `session` holds the subagent session ID, recorded at launch; without it the unit cannot be supervised. |
+| `calls` | Every model invocation or resume, free or paid, with outcome and tokens. Outcomes include `DONE`, `BLOCKED`, `NO-OP`, `PASS`, `FAIL`, `error`, `interrupted`, `flaky`, `stalled`. Every rate-limit error must be recorded (via `report`, `task.py call --error` or `task.py rate-limit`) or cooldowns go blind. |
 | `reviewer_verdicts` | One entry per review. PASS counts only for the current worker SHA, a family different from the implementer's, and a distinct family. |
 | `reports` | Relative paths of structured reports; the latest per role is authoritative. |
 
@@ -131,8 +131,13 @@ python3 scripts/task.py target --task SLUG [--ref REF] [--start-sha SHA]
 python3 scripts/task.py call --task SLUG --role ROLE --tier N --outcome OUTCOME \
   [--unit U1] [--model MODEL#VARIANT] [--session SES] \
   [--tokens-in N] [--tokens-out N] [--error TEXT]
+python3 scripts/task.py rate-limit --task SLUG --unit U1 --error TEXT \
+  [--model MODEL#VARIANT] [--tier N] [--role ROLE] [--session SES]
 python3 scripts/task.py report --task SLUG --file REPORT.json
 python3 scripts/task.py status --task SLUG [--json]
+python3 scripts/supervise.py status --task SLUG [--unit U1]
+python3 scripts/supervise.py probe --task SLUG [--record]
+python3 scripts/supervise.py interrupt --task SLUG --unit U1 --reason TEXT
 python3 scripts/task.py check --task SLUG
 python3 scripts/task.py approve --task SLUG --scope TEXT [--note TEXT]
 python3 scripts/task.py path --task SLUG
@@ -159,5 +164,6 @@ before a report exists.
 ## Status and watch
 
 `task.py status` prints units, elapsed time, review progress and spend.
-`scripts/watch.py` adds stall and rate-limit exit codes and next-action
-suggestions. Run it at the start of every orchestrator turn.
+`scripts/watch.py` adds stall, rate-limit, fan-out and budget exit codes and
+next-action suggestions. `scripts/supervise.py` shows live server state and
+stops recorded sessions. Run `watch.py` at the start of every orchestrator turn.

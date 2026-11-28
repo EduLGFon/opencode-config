@@ -139,6 +139,26 @@ as tier 3.
 | `deepseek-v4.1-flash-free` | none (paid `deepseek-v4.1-flash` is tier 2) |
 | other free models | none; move to the nearest family at tier 1 or 2 |
 
+`tasklib.free_twins()` parses this table, so `watch.py` and
+`supervise.py probe` can name the exact fallback model. Keep the table accurate:
+a stale twin sends a hot unit to another limited model.
+
+## Concurrency and rate-limit discipline
+
+Free-tier models have shared quotas. Rules for the orchestrator:
+
+- Never run more than two active units on the same free model. `plan.py plan`
+  warns per wave and `watch.py` warns live when two or more active units share
+  one model base.
+- On a 429/quota hit: record it (`task.py rate-limit`), switch the unit to its
+  free twin, and treat the limited model as on cooldown for 10 minutes.
+  `watch.py` prints the cooldown expiry; do not launch that model until it clears.
+- A child that stops producing output with no error in its report is rate-limit
+  suspect number one. Probe before stalling it:
+  `supervise.py probe --task <slug> --unit <id> --record`.
+- Under `tier2-only` the same discipline applies inside the paid pool: switch
+  families after cooldown instead of retrying the same model.
+
 ## Task-to-family guide
 
 | Task | First choice | Review with |

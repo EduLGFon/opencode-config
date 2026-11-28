@@ -29,6 +29,7 @@ Objective: <one outcome, one sentence>
 Worktree: <absolute path>
 Base: <base ref and SHA>
 Branch: <branch name>
+Session: <subagent session ID, or "(not recorded; the orchestrator sets it at launch)">
 Depends on: <merged unit, or "none">
 Contracts: <API shape, schema, types or UX this unit must preserve>
 Resource isolation: <assigned ports, temp DB/schema, temp dirs>
@@ -104,6 +105,7 @@ Review this worktree read-only. Do not edit files.
 Worktree: <absolute path>
 Base SHA: <sha>
 Reviewed SHA: <sha>
+Session: <subagent session ID, or "(not recorded)">
 Implementer model: <provider/model#variant>
 Implementer family: <family>
 Model policy: <default or tier2-only>

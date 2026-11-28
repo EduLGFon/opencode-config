@@ -9,10 +9,11 @@ product repository. `ORCHESTRATE_ROOT` overrides the root for tests.
 ```text
 preflight.py          G0: environment, model catalog, other orchestrators
 task.py init          create the manifest (or use plan.py plan --write)
-plan.py plan          validate units, build waves, estimate cost
-plan.py brief         generate a self-contained worker/reviewer brief
+plan.py plan          validate units, build waves, estimate cost, warn on model fan-out
+plan.py brief         generate a self-contained worker/reviewer brief (with session line)
 task.py report        ingest the structured report, record the call, advance state
-watch.py              every turn: stalls, rate limits, budget
+watch.py              every turn: stalls, rate limits, fan-out, budget
+supervise.py          live state: status, rate-limit probe, interrupt, job cancel
 gate.py unit          G2: SHA, scope, secrets, reviewer PASS, evidence
 gate.py premerge      G3 read-only: clean target, serial lock
 git merge             the orchestrator performs the merge (never the tools)
@@ -24,9 +25,10 @@ gate.py owner         G4: every unit terminal, spend and approvals complete
 ```text
 task.py init --task SLUG --repo PATH --ref REF [--policy default|tier2-only] [--budget USD]
 task.py add-unit --task SLUG --id U --objective TEXT --owned PATH[,PATH] ...
-task.py set-unit --task SLUG --id U [--state STATE] [--worker-sha SHA] ...
+task.py set-unit --task SLUG --id U [--state STATE] [--worker-sha SHA] [--session SES] ...
 task.py target --task SLUG [--ref REF] [--start-sha SHA]
 task.py call --task SLUG --role ROLE --tier 0-3 --outcome OUTCOME ...
+task.py rate-limit --task SLUG --unit U --error TEXT [--model M] [--tier N] [--role R] [--session SES]
 task.py report --task SLUG --file REPORT.json
 task.py status --task SLUG [--json]
 task.py check --task SLUG
@@ -36,11 +38,15 @@ task.py path --task SLUG
 
 - `report` validates the structured JSON, stores it, records a call, and advances
   the unit. See `references/reports.md`.
+- `rate-limit` records one provider rate-limit error against a unit so `watch.py`
+  cooldowns and fan-out stay accurate. Use it whenever a launch fails with 429,
+  quota or `resource_exhausted`, and whenever `supervise.py probe` finds a live
+  hit you handle by hand.
 - `status` shows units, elapsed time, review progress and spend.
 - `check` validates the manifest before G2/G4.
 - Manifest schema and states: `references/manifest.md`.
 
-## `watch.py` — T1 stall and rate-limit detector
+## `watch.py` — T1 stall, rate-limit, fan-out and budget detector
 
 ```text
 watch.py --task SLUG [--json] [--at ISO8601] [--rate-window MIN] [--budget-warn 0.8]
@@ -51,12 +57,37 @@ Read-only. Run it at the start of every orchestrator turn.
 | Exit | Meaning | Action |
 | --- | --- | --- |
 | 0 | healthy | continue |
-| 1 | overdue unit, rate limit, budget >= warn | inspect, switch model or resume with findings |
-| 2 | stalled unit or budget exceeded | mark blocked, stop spending, report |
+| 1 | overdue unit, rate limit, model fan-out, budget >= warn | probe live state (`supervise.py probe --record`), switch model within the policy or stagger |
+| 2 | stalled unit or budget exceeded | interrupt the child, mark blocked, stop spending |
 
-Suggestions respect the task policy: `default` uses the free twin and then asks
-the owner before any paid tier (never auto-suggests tier 2/3); `tier2-only` stays
-in the tier-2 pool and never falls back to free.
+`watch.py` adds three checks over `task.py status`: stalls, per-model
+rate-limit counts with 10-minute cooldowns, and fan-out (2 or more active units
+on one model base). Suggestions name the exact recovery commands. They respect
+the task policy: `default` uses the free twin and then asks the owner before any
+paid tier (never auto-suggests tier 2/3); `tier2-only` stays in the tier-2 pool
+and never falls back to free.
+
+## `supervise.py` — live supervision (status, probe, interrupt, job cancel)
+
+```text
+supervise.py status --task SLUG [--unit U] [--json]
+supervise.py probe --task SLUG [--unit U] [--json] [--record] [--log-lines N] [--log-window MIN]
+supervise.py interrupt --task SLUG (--unit U | --session SES) --reason TEXT [--caller SES]
+supervise.py cancel-job --task SLUG --job ID [--caller SES]
+```
+
+`status` joins the manifest with the live server (`/api/session/active`,
+per-session model and activity, background jobs) so a silent child becomes
+visible. `probe` scans the server log and recent session messages for 429/quota
+patterns per recorded session; exit 1 means a live rate limit was found,
+`--record` writes it into the ledger. `interrupt` stops one session and records
+an `interrupted` call plus an audit event; `cancel-job` cancels one background
+job after verifying it belongs to the task. Both refuse anything outside the
+task manifest and outside the caller's session subtree unless `--allow-foreign`
+is passed. Interrupts are soft (a long tool call can finish first) and never
+delete sessions. The `orchestrate-supervisor` plugin exposes the same three
+operations as model tools (`supervise_status`, `supervise_probe`,
+`supervise_cancel`) with the caller wired in automatically.
 
 ## `preflight.py` — G0
 

@@ -146,6 +146,7 @@ def resolve(
         "family": unit_family,
         "tier": tasklib.model_tier(unit_model),
         "worker_sha": unit.get("worker_sha"),
+        "session": unit.get("session"),
     }
 
 
@@ -245,6 +246,7 @@ def render_worker(ctx: dict) -> str:
         f"Worktree: {ctx['worktree']}",
         f"Base: {ctx['base']}",
         f"Branch: {ctx['branch']}",
+        f"Session: {ctx['session'] or '(not recorded; the orchestrator sets it at launch)'}",
         f"Depends on: {', '.join(ctx['depends_on']) or 'none'}",
         f"Contracts: {'; '.join(ctx['contracts']) or 'none'}",
         f"Resource isolation: {ctx['resource_isolation'] or 'none'}",
@@ -351,6 +353,7 @@ def render_reviewer(ctx: dict) -> str:
         f"Base SHA: {ctx['base']}",
         f"Reviewed SHA: {ctx['worker_sha']}",
         f"Branch: {ctx['branch'] or '(branch not recorded)'}",
+        f"Session: {ctx['session'] or '(not recorded)'}",
         f"Implementer model: {ctx['model']}",
         f"Implementer family: {ctx['family']}",
         f"Model policy: {ctx['policy']}",

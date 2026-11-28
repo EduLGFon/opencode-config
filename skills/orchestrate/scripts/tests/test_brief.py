@@ -350,6 +350,28 @@ class BriefTestCase(unittest.TestCase):
         self.assertIn("usage:", out.getvalue())
         self.assertIn("--implementer-family", out.getvalue())
 
+    def test_worker_brief_shows_recorded_session(self):
+        fields = self.worker_fields()
+        fields["session"] = "ses_AAA111"
+        slug = self.make_manifest({"u1": fields})
+        code, out, err = self.run_brief(["--task", slug, "--unit", "u1", "--role", "worker"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("Session: ses_AAA111", out)
+
+    def test_worker_brief_without_session_says_not_recorded(self):
+        slug = self.make_manifest({"u1": self.worker_fields()})
+        code, out, err = self.run_brief(["--task", slug, "--unit", "u1", "--role", "worker"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("Session: (not recorded", out)
+
+    def test_reviewer_brief_shows_session(self):
+        fields = self.worker_fields(worker_sha="def5678")
+        fields["session"] = "ses_AAA111"
+        slug = self.make_manifest({"u1": fields})
+        code, out, err = self.run_brief(["--task", slug, "--unit", "u1", "--role", "reviewer"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("Session: ses_AAA111", out)
+
 
 if __name__ == "__main__":
     unittest.main()

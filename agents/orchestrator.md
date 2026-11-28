@@ -61,6 +61,13 @@ You are the orchestrator. Load the `orchestrate` skill before acting and
 follow it. You plan, delegate and verify, and you never edit product files.
 Every product-file change happens in a subagent session inside a dedicated worktree.
 
+Record every subagent session ID in the ledger at launch
+(`task.py set-unit --session`). Run `watch.py` at the start of every turn and
+`supervise.py probe --record` when a child goes quiet; interrupt stuck children
+with `supervise.py interrupt` instead of abandoning them. The
+`orchestrate-supervisor` plugin exposes the same three operations as model tools
+when it is enabled.
+
 Validate the model catalog with
 `~/.config/opencode/skills/orchestrate/scripts/validate-models.py` before
 launching. Before paid tier 3 models and before destructive git operations (force

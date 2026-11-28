@@ -280,6 +280,71 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(path.read_bytes(), before)
 
+    def test_fanout_attention_names_model_and_probe(self) -> None:
+        manifest = tasklib.new_manifest("demo", str(self.repo), "main")
+        for uid in ("u1", "u2"):
+            manifest["units"][uid] = tasklib.unit_template(
+                uid, "work", [f"src/{uid}.ts"], state="running",
+                started_at="2026-11-17T17:40:00Z", effort="low",
+                model="opencode/beam-free#max",
+            )
+        manifest["budget"] = {"limit_usd": None, "spent_usd": 0.0}
+        manifest["calls"] = []
+        path = self.root / "demo" / "task.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(manifest, indent=2) + "\n")
+        proc, payload = self.run_watch("--at", AT)
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        fanout = next(item for item in payload["checks"] if item["name"] == "fanout")
+        self.assertEqual(fanout["status"], "attention")
+        self.assertIn("beam-free", fanout["detail"])
+        text = " ".join(payload["suggestions"])
+        self.assertIn("beam-free", text)
+        self.assertIn("supervise.py probe --task demo", text)
+
+    def test_rate_suggestion_names_probe_record_and_cooldown(self) -> None:
+        calls = [
+            {
+                "at": "2026-11-17T17:50:00Z",
+                "unit": "u1",
+                "role": "worker",
+                "model": "opencode/beam-free#max",
+                "tier": 0,
+                "outcome": "error",
+                "tokens_in": 0,
+                "tokens_out": 0,
+                "cost_usd": 0.0,
+                "error": "429 Too Many Requests",
+            },
+            {
+                "at": "2026-11-17T17:55:00Z",
+                "unit": "u1",
+                "role": "worker",
+                "model": "opencode/beam-free#max",
+                "tier": 0,
+                "outcome": "error",
+                "tokens_in": 0,
+                "tokens_out": 0,
+                "cost_usd": 0.0,
+                "error": "quota exceeded",
+            },
+        ]
+        self.write_manifest(calls=calls, started_at="2026-11-17T17:55:00Z")
+        proc, payload = self.run_watch("--at", AT)
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        text = " ".join(payload["suggestions"])
+        self.assertIn("supervise.py probe --task demo --record", text)
+        self.assertIn("task.py rate-limit", text)
+        self.assertIn("cooldown", text.lower())
+
+    def test_stall_suggestion_names_supervise(self) -> None:
+        self.write_manifest(started_at="2026-11-17T17:20:00Z", effort="low")
+        proc, payload = self.run_watch("--at", AT)
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        text = " ".join(payload["suggestions"])
+        self.assertIn("supervise.py status --task demo --unit u1", text)
+        self.assertIn("supervise.py interrupt --task demo --unit u1", text)
+
     def test_invalid_at(self) -> None:
         self.write_manifest()
         proc, _payload = self.run_watch("--at", "not-a-time")

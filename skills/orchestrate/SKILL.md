@@ -179,7 +179,7 @@ Rules:
    from an explicit base ref. If `git -C <wt> rev-parse --abbrev-ref HEAD` returns
    `HEAD`, create the branch with `git -C <wt> switch -c orch/<task-slug>/<unit>-<timestamp>`.
    Record it immediately:
-   `task.py set-unit --task <slug> --id <unit> --state running --worktree <wt> --branch <branch> --base-sha <sha>`.
+   `task.py set-unit --task <slug> --id <unit> --state running --worktree <wt> --branch <branch> --base-sha <sha> --session <ses>`.
 2. Generate the brief with
    `plan.py brief --task <slug> --unit <unit> --role worker [--model ...]`.
    It is self-contained: objective, worktree, base and branch, owned paths,
@@ -190,6 +190,13 @@ Rules:
 3. Launch `worker` with the chosen model and variant. Launch every independent
    worker at once. Do not poll. Record the model, tier, session and outcome with
    `task.py call` when a launch fails before it can return a report.
+   Record the subagent session ID on the unit immediately
+   (`task.py set-unit --task <slug> --id <unit> --session <ses>`); without it the
+   unit cannot be supervised.
+   Spread concurrent units across model families: if `plan.py plan` warns that a
+   wave shares one model, move units to free twins (see `references/models.md`)
+   or stagger their launches. Never run more than two active units on the same
+   free model.
 4. As soon as a worker returns, ingest its JSON report with
    `task.py report --task <slug> --file <report>`. Then launch its `reviewer` with
    `plan.py brief --role reviewer`. For BLOCKED or NO-OP, inspect the report;
@@ -248,14 +255,22 @@ Full matrix, stall bounds, caps and task budget: `references/escalation.md`.
   next free tier within the active model policy, and update the reference. Never
   retry a dead ID and never move to a paid tier without a recorded owner approval.
 - Run `watch.py --task <slug>` at the start of every turn. Exit 1 means an overdue
-  unit, a rate limit or the budget warning threshold: inspect, resume with findings
-  or switch model within the policy (a paid tier only with a recorded owner
-  approval). Exit 2 means a stalled unit or an exceeded budget: mark the unit
-  blocked and stop spending. The detector never kills a child.
-- No status or kill tool exists for a running child. A stall is only observable when
-  you next get a turn. Keep the stalled worktree and branch, mark them blocked, and
-  never remove, rebase or merge them while the child may still be running. Start a
-  fresh worktree for the retry.
+  unit, a rate limit, model fan-out or the budget warning threshold: inspect,
+  run `supervise.py probe --task <slug> [--record]`, then resume with findings or
+  switch model within the policy (a paid tier only with a recorded owner
+  approval). A rate-limited model is on cooldown for 10 minutes: do not launch it
+  until the cooldown printed by `watch.py` expires. Exit 2 means a stalled unit or
+  an exceeded budget: stop the unit's child first
+  (`supervise.py interrupt --task <slug> --unit <id> --reason "..."`), mark the
+  unit blocked and stop spending. The detector never changes state and never
+  stops a child; the orchestrator decides and `supervise.py` acts.
+- A stall is only observable when you next get a turn, and a rate-limited child
+  looks identical to a working one until probed. Check live state with
+  `supervise.py status --task <slug>` and rate limits with
+  `supervise.py probe --task <slug> --record` before declaring a stall. Keep the
+  stalled worktree and branch, mark them blocked, and never remove, rebase or
+  merge them while the child may still be running. Start a fresh worktree for the
+  retry; the old session stays interruptible by ID.
 
 ## 7. Integrate
 

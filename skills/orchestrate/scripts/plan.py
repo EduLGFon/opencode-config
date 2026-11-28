@@ -286,6 +286,22 @@ def build_plan(spec: dict, max_concurrency: int) -> dict:
                 f"unit {uid}: model {model!r} is tier {tier}; needs a recorded tier {tier} owner approval"
             )
 
+    for index, wave in enumerate(waves, start=1):
+        shared: dict[str, list[str]] = {}
+        for uid in wave:
+            model = units[uid].get("model")
+            if model:
+                shared.setdefault(tasklib.model_base(model), []).append(uid)
+        for base in sorted(shared):
+            uids = sorted(shared[base])
+            if len(uids) >= tasklib.FANOUT_WARN:
+                warnings.append(
+                    f"wave {index}: {len(uids)} units share {base} "
+                    f"({', '.join(uids)}); spread concurrent units across families "
+                    "(see models.md free twins) or stagger their launches to avoid "
+                    "rate limits"
+                )
+
     wave_units = [[{**units[uid], "estimate_usd": estimates[uid]} for uid in wave] for wave in waves]
     return {
         "task": spec.get("task"),

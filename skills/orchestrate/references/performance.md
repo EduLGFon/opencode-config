@@ -122,6 +122,11 @@ All figures are planning estimates, not measured facts.
 - [x] Single explore pass producing the context packet.
 - [x] Diff-only review for normal-risk units; full suite for risk units.
 - [x] Skip re-review when `range-diff` shows `=` only.
+- [x] `supervise.py` live supervision: status, rate-limit probe with `--record`, scoped interrupt and job cancel.
+- [x] `task.py rate-limit` ledger writes; per-model 10-minute cooldowns in `watch.py`.
+- [x] Model fan-out guard: `plan.py` warns per wave, `watch.py` warns live, max two active units per free model.
+- [x] `orchestrate-supervisor` plugin: `supervise_status/probe/cancel` model tools with caller-subtree scoping.
+- [x] Session IDs recorded at launch and printed in briefs, so silent children stay addressable.
 
 ## 10. Do not do
 

@@ -419,6 +419,104 @@ class TaskCliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("review_ready", result.stdout)
 
+    def test_cli_rate_limit_records_call(self) -> None:
+        result = self.run_cli("init", "--task", "rl", "--repo", str(self.root), "--ref", "main")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.run_cli(
+            "add-unit", "--task", "rl", "--id", "u1", "--objective", "do it",
+            "--owned", "src/x.py", "--model", "opencode/beam-free#max",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.run_cli(
+            "rate-limit", "--task", "rl", "--unit", "u1",
+            "--error", "429 Too Many Requests",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        saved = tasklib.ROOT
+        tasklib.ROOT = self.root
+        try:
+            loaded = tasklib.load("rl")
+        finally:
+            tasklib.ROOT = saved
+        self.assertTrue(
+            any(
+                call.get("unit") == "u1" and "429" in (call.get("error") or "")
+                for call in loaded["calls"]
+            )
+        )
+
+    def test_cli_rate_limit_rejects_non_limit_error(self) -> None:
+        result = self.run_cli("init", "--task", "rl2", "--repo", str(self.root), "--ref", "main")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.run_cli(
+            "add-unit", "--task", "rl2", "--id", "u1", "--objective", "do it",
+            "--owned", "src/x.py",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.run_cli(
+            "rate-limit", "--task", "rl2", "--unit", "u1", "--error", "syntax error",
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("rate limit", result.stderr)
+
+
+class TaskLibRateTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.old_root = tasklib.ROOT
+        tasklib.ROOT = self.root
+        self.addCleanup(self._cleanup)
+
+    def _cleanup(self) -> None:
+        tasklib.ROOT = self.old_root
+        self.temp.cleanup()
+
+    def test_free_twins_come_from_models_md(self) -> None:
+        twins = tasklib.free_twins()
+        self.assertEqual(twins.get("beam-free"), "beam-free")
+        self.assertIsNone(twins.get("deepseek-v4.1-flash-free"))
+
+    def test_suggest_fallback_names_twin(self) -> None:
+        text = tasklib.suggest_fallback("opencode/beam-free#max", "default")
+        self.assertIn("beam-free", text)
+        self.assertIn("owner approval", text)
+        tier2 = tasklib.suggest_fallback("opencode-go/glm-5.3-flash#max", "tier2-only")
+        self.assertIn("tier-2", tier2)
+        self.assertIn("never", tier2)
+
+    def test_active_model_fanout(self) -> None:
+        manifest = tasklib.new_manifest("t", str(self.root), "main")
+        for uid in ("u1", "u2"):
+            manifest["units"][uid] = tasklib.unit_template(
+                uid, "x", [f"src/{uid}.ts"], state="running",
+                started_at="2026-11-27T10:00:00Z",
+                model="opencode/beam-free#max",
+            )
+        manifest["units"]["u3"] = tasklib.unit_template(
+            "u3", "x", ["src/c.ts"], state="running",
+            started_at="2026-11-27T10:00:00Z",
+            model="opencode-go/hungerg-free",
+        )
+        groups = tasklib.active_model_fanout(manifest)
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(groups[0]["model"], "beam-free")
+        self.assertEqual(groups[0]["units"], ["u1", "u2"])
+
+    def test_rate_cooldowns(self) -> None:
+        manifest = tasklib.new_manifest("t", str(self.root), "main")
+        manifest["units"]["u1"] = tasklib.unit_template("u1", "x", ["src/a.ts"])
+        tasklib.add_call(
+            manifest, "u1", "worker", "opencode/beam-free#max", 0, "error",
+            error="429 Too Many Requests",
+        )
+        at = tasklib.parse_time(manifest["calls"][-1]["at"])
+        rows = tasklib.rate_cooldowns(manifest, at=at)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["model"], "opencode/beam-free#max")
+        self.assertTrue(rows[0]["cooling"])
+        self.assertIsNotNone(rows[0]["cooldown_until"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+"""Tests for scripts/supervise.py (live session supervision)."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import shutil
+import stat
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import supervise  # noqa: E402
+import tasklib  # noqa: E402
+
+SES = "ses_AAA11111111111111111111"
+PARENT = "ses_PARENT0000000000000000"
+CLEAN = "ses_CLEAN2222222222222222"
+
+
+STUB_TEMPLATE = """#!/usr/bin/env bash
+echo "$@" >> "$OPENCODE_STUB_CALLS"
+case "$*" in
+  *"get /api/session/active"*)
+    echo '{"data":{"@@SES@@":{"type":"running"}}}' ;;
+  *"session.get"*"sessionID=@@SES@@"*)
+    echo '{"data":{"id":"@@SES@@","parentID":"@@PARENT@@","agent":"worker","model":{"id":"beam-free","providerID":"opencode","variant":"max"},"time":{"busy":1,"idle":2},"title":"w","cost":0}}' ;;
+  *"session.get"*"sessionID=@@CLEAN@@"*)
+    echo '{"data":{"id":"@@CLEAN@@","agent":"worker","model":{"id":"hungerg-free","providerID":"opencode-go","variant":"none"},"time":{"busy":1,"idle":1},"title":"c","cost":0}}' ;;
+  *"get /api/session/@@SES@@/message"*)
+    echo '{"data":[{"id":"m1","type":"assistant","content":[{"type":"text","text":"Rate limit exceeded. Please try again later."}]}]}' ;;
+  *"get /api/session/@@CLEAN@@/message"*)
+    echo '{"data":[{"id":"m2","type":"assistant","content":[{"type":"text","text":"all good"}]}]}' ;;
+  *"post /api/session/"*"/interrupt"*)
+    echo '{"interrupted":true}' ;;
+  *"get /api/experimental/job"*)
+    echo '{"data":[{"id":"sh_1","kind":"shell","status":"running","sessionID":"@@SES@@"},{"id":"ses_X","kind":"subagent","status":"running","sessionID":"@@PARENT@@","childSessionID":"ses_Y"}]}' ;;
+  *"post /api/experimental/job/"*"/cancel"*)
+    echo '{}' ;;
+  *) echo '{"error":"unexpected call"}' >&2; exit 1;;
+esac
+"""
+
+STUB = (
+    STUB_TEMPLATE.replace("@@SES@@", SES)
+    .replace("@@PARENT@@", PARENT)
+    .replace("@@CLEAN@@", CLEAN)
+)
+
+
+class SuperviseTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="supervise-", dir="/tmp/opencode"))
+        self._old_root = tasklib.ROOT
+        tasklib.ROOT = self.root
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        stub = self.bin / "opencode"
+        stub.write_text(STUB)
+        stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+        (self.root / "calls.log").write_text("")
+        self.env = {
+            "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
+            "OPENCODE_STUB_CALLS": str(self.root / "calls.log"),
+            "OPENCODE_LOG": str(self.root / "opencode.log"),
+        }
+        self._old_env = dict(os.environ)
+        os.environ.update(self.env)
+        manifest = tasklib.new_manifest("demo", "/tmp/repo", "main")
+        manifest["units"]["u1"] = tasklib.unit_template(
+            "u1",
+            "do work",
+            ["src/a.ts"],
+            state="running",
+            started_at="2026-11-27T10:00:00Z",
+            model="opencode/beam-free#max",
+            session=SES,
+        )
+        manifest["units"]["u2"] = tasklib.unit_template(
+            "u2",
+            "other work",
+            ["src/b.ts"],
+            state="running",
+            started_at="2026-11-27T10:00:00Z",
+            model="opencode-go/hungerg-free",
+            session=CLEAN,
+        )
+        tasklib.save("demo", manifest)
+        (self.root / "opencode.log").write_text("")
+
+    def tearDown(self) -> None:
+        tasklib.ROOT = self._old_root
+        os.environ.clear()
+        os.environ.update(self._old_env)
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def run_cli(self, *argv: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = supervise.main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def stub_calls(self) -> str:
+        return (self.root / "calls.log").read_text()
+
+    # ---------------------------------------------------------------- status
+
+    def test_status_lists_live_rows(self) -> None:
+        code, out, err = self.run_cli("status", "--task", "demo")
+        self.assertEqual(code, 0, err)
+        self.assertIn("u1", out)
+        self.assertIn(SES, out)
+        self.assertIn("live=running", out)
+        self.assertIn("sh_1", out)
+
+    def test_status_json_shape(self) -> None:
+        code, out, err = self.run_cli("status", "--task", "demo", "--json")
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["task"], "demo")
+        row = next(r for r in payload["rows"] if r["unit"] == "u1")
+        self.assertEqual(row["live"], "running")
+        self.assertEqual(row["live_model"], "opencode/beam-free#max")
+        self.assertEqual(len(row["jobs"]), 1)
+
+    def test_status_unknown_unit(self) -> None:
+        code, _out, err = self.run_cli("status", "--task", "demo", "--unit", "nope")
+        self.assertEqual(code, 2)
+        self.assertIn("unknown unit", err)
+
+    def test_status_unrecorded_session(self) -> None:
+        manifest = tasklib.load("demo")
+        manifest["units"]["u3"] = tasklib.unit_template("u3", "x", ["src/c.ts"])
+        tasklib.save("demo", manifest)
+        code, out, err = self.run_cli("status", "--task", "demo")
+        self.assertEqual(code, 0, err)
+        self.assertIn("unrecorded", out)
+
+    # ----------------------------------------------------------------- probe
+
+    def test_probe_clean_exits_zero(self) -> None:
+        code, out, err = self.run_cli("probe", "--task", "demo", "--unit", "u2")
+        self.assertEqual(code, 0, err)
+        self.assertIn("ok", out)
+
+    def test_probe_detects_message_rate_limit(self) -> None:
+        code, out, err = self.run_cli("probe", "--task", "demo", "--unit", "u1")
+        self.assertEqual(code, 1, err)
+        self.assertIn("RATE LIMITED", out)
+        self.assertIn("beam-free", out)
+
+    def test_probe_detects_log_rate_limit(self) -> None:
+        from datetime import datetime, timezone
+
+        stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        (self.root / "opencode.log").write_text(
+            f"timestamp={stamp} level=ERROR message=\"Failed to drain Session\" "
+            f"cause=\"AI.Error.QuotaExceeded: Rate limit exceeded\" role=server sessionID={CLEAN}\n"
+        )
+        code, _out, err = self.run_cli("probe", "--task", "demo", "--unit", "u2")
+        self.assertEqual(code, 1, err)
+
+    def test_probe_record_writes_call(self) -> None:
+        code, _out, err = self.run_cli("probe", "--task", "demo", "--unit", "u1", "--record")
+        self.assertEqual(code, 1, err)
+        manifest = tasklib.load("demo")
+        self.assertTrue(
+            any(
+                call.get("unit") == "u1"
+                and call.get("error")
+                and tasklib.RATE_RE.search(call["error"])
+                for call in manifest["calls"]
+            )
+        )
+
+    # ------------------------------------------------------------- interrupt
+
+    def test_interrupt_known_session(self) -> None:
+        code, out, err = self.run_cli(
+            "interrupt", "--task", "demo", "--unit", "u1", "--reason", "rate limited"
+        )
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertTrue(payload["result"]["interrupted"])
+        self.assertIn("interrupt", self.stub_calls())
+        manifest = tasklib.load("demo")
+        self.assertTrue(
+            any(call.get("outcome") == "interrupted" for call in manifest["calls"])
+        )
+
+    def test_interrupt_refuses_foreign_session(self) -> None:
+        code, _out, err = self.run_cli(
+            "interrupt", "--task", "demo", "--session", "ses_FOREIGN999",
+            "--reason", "x",
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("not recorded", err)
+        self.assertNotIn("interrupt", self.stub_calls())
+
+    def test_interrupt_allows_caller_subtree(self) -> None:
+        code, out, err = self.run_cli(
+            "interrupt", "--task", "demo", "--unit", "u1", "--reason", "x",
+            "--caller", PARENT,
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("interrupted", out)
+
+    def test_interrupt_refuses_outside_caller_subtree(self) -> None:
+        code, _out, err = self.run_cli(
+            "interrupt", "--task", "demo", "--unit", "u1", "--reason", "x",
+            "--caller", CLEAN,
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("subtree", err)
+        self.assertNotIn("post /api/session", self.stub_calls())
+
+    def test_interrupt_unit_without_session(self) -> None:
+        manifest = tasklib.load("demo")
+        manifest["units"]["u1"]["session"] = None
+        tasklib.save("demo", manifest)
+        code, _out, err = self.run_cli(
+            "interrupt", "--task", "demo", "--unit", "u1", "--reason", "x"
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("no recorded session", err)
+
+    # ------------------------------------------------------------ cancel job
+
+    def test_cancel_job(self) -> None:
+        code, out, err = self.run_cli("cancel-job", "--task", "demo", "--job", "sh_1")
+        self.assertEqual(code, 0, err)
+        self.assertIn("sh_1", out)
+        self.assertIn("cancel", self.stub_calls())
+
+    def test_cancel_job_refuses_unowned_job(self) -> None:
+        code, _out, err = self.run_cli(
+            "cancel-job", "--task", "demo", "--job", "sh_unknown"
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("not found", err)
+        self.assertNotIn("cancel", self.stub_calls())
+
+
+if __name__ == "__main__":
+    unittest.main()

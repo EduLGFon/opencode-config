@@ -7,7 +7,7 @@ SRC="$(cd "$(dirname "$0")" && pwd)"
 DST="${OPENCODE_CONFIG_DIR:-$HOME/.config/opencode}"
 
 mkdir -p "$DST"
-for item in AGENTS.md opencode.jsonc agents commands skills; do
+for item in AGENTS.md opencode.jsonc agents commands skills plugins; do
   if [ -e "$DST/$item" ] && [ ! -L "$DST/$item" ]; then
     mv "$DST/$item" "$DST/$item.bak"
   fi

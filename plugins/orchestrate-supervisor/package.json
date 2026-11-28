@@ -1,0 +1,13 @@
+{
+  "name": "orchestrate-supervisor",
+  "version": "1.0.0",
+  "description": "Subtree-scoped live supervision tools for orchestration tasks (status, rate-limit probe, cancel).",
+  "type": "module",
+  "exports": {
+    ".": "./index.ts"
+  },
+  "files": ["index.ts", "README.md"],
+  "dependencies": {
+    "@opencode/plugin": "latest"
+  }
+}

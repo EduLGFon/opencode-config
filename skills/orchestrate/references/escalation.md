@@ -32,18 +32,24 @@ reports:
 | Exit | Meaning | Action |
 | --- | --- | --- |
 | 0 | healthy | continue |
-| 1 | overdue unit, rate limit, or budget >= warning threshold | inspect; resume with findings or switch model within the policy |
-| 2 | stalled unit or budget exceeded | mark the unit blocked, stop spending, report |
+| 1 | overdue unit, rate limit, model fan-out, or budget >= warning threshold | probe live state (`supervise.py probe --record`), switch model within the policy or stagger |
+| 2 | stalled unit or budget exceeded | interrupt the child, mark the unit blocked, stop spending, report |
 
-The detector is read-only. It never kills a child and never changes a state; the
-orchestrator makes the call. Rate-limit counts come from recorded call errors, so
-record failed launches with `task.py call --error`.
+The detector is read-only. It never changes a state and never stops a child;
+`supervise.py status` shows live state, `supervise.py probe --record` confirms
+rate limits from server logs and recent messages, and `supervise.py interrupt`
+stops one recorded session. Record every rate limit you see with
+`task.py rate-limit --task <slug> --unit <id> --error "<provider text>"`, so
+`watch.py` cooldowns stay accurate. Rate-limit counts come from recorded call
+errors; launching without recording blinds the next turn.
 
 ## Matrix
 
 | Symptom | Action |
 | --- | --- |
-| timeout, network error, 429, quota error | retry once, same model and variant; then free twin; then BLOCKED and report (no paid tier unless the owner explicitly says so). `tier2-only`: retry once, then another tier-2 family; never a free tier. |
+| timeout, network error | retry once, same model and variant; then free twin; then BLOCKED and report (no paid tier unless the owner explicitly says so). `tier2-only`: retry once, then another tier-2 family; never a free tier. |
+| 429, quota error, rate limit, or a child stuck with no output | confirm live with `supervise.py probe --task <slug> --unit <id> --record`; treat the model as on cooldown for 10 minutes and do not launch it until `watch.py` clears it. Then switch to the free twin (`tasklib.free_twins`, see models.md) and resume the same session once the limit lifts; if the twin is also limited, BLOCKED and report. `tier2-only`: retry once after cooldown, then another tier-2 family; never a free tier. Record every hit with `task.py rate-limit`. |
+| two or more active units share one model | stagger launches or move units to free twins; `watch.py` warns at 2 and `plan.py plan` warns per wave. Never run more than two active units on the same free model. |
 | model unavailable or not found | refresh `references/models.md` from the `models` tool, use the free twin or next free tier, and update the reference. Never retry the dead ID and never move to a paid tier without a recorded owner approval. Under `tier2-only`, switch to another tier-2 family. |
 | worker returns BLOCKED | read the reason. Bad brief or missing context: resume the same session with the missing facts. Environment or access problem: fix the environment or reassign, do not bump the model. A BLOCKED unit is never merged. |
 | worker returns NO-OP | confirm the objective is already satisfied, report it and discard the worktree. Never merge an empty commit. |
@@ -61,6 +67,7 @@ record failed launches with `task.py call --error`.
 | security, privacy, schema or public-contract risk | keep the unit delegated at high effort; require two independent reviewers from distinct families; auto-merge only on dual PASS and green checks. |
 | post-merge check fails | revert the unit's merge with a new commit immediately to keep the target green, then report the unit. |
 | 2 model switches or 2 resumes on one unit | stop and report blocked with the full trail. |
+| 3 interrupts on one unit without progress | stop and report blocked; the unit needs a smaller scope or a different model, not another restart. |
 | 3 units blocked for one cause, or a task budget cap | stop the task and report the budget trail. |
 
 ## Stalls
@@ -75,16 +82,25 @@ the unit's effort. Use them as a guide, not a contract:
 | high / xhigh | 60 minutes |
 | max | 90 minutes |
 
-There is no status or kill tool for a running child. A stall is only observable
+A slow child, a stuck child and a rate-limited child look identical from the
+ledger. Before declaring a stall, probe: `supervise.py status --task <slug>`
+shows live state and jobs, `supervise.py probe --task <slug> --record` checks
+server logs and recent messages for 429/quota errors. A stall is only observable
 when the orchestrator next gets a turn, so a hung session may keep running after
 you abandon it.
 
+- Interrupt first: `supervise.py interrupt --task <slug> --unit <id> --reason "..."`.
+  Interrupts are soft (a long tool call can finish first) and scoped to sessions
+  recorded in the manifest and inside the caller's subtree. Never delete a
+  session: deletion cascades to all of its children.
 - Keep the stalled worktree and its branch. Do not remove, rebase or merge them
   while the child may still be running.
 - Mark the unit and branch blocked; never reuse them.
 - Start a fresh worktree and branch for the retry with a smaller scope.
 - Remove the old worktree only after the task ends or the session is known finished.
-- A stalled session can still be resumed later if its work is salvageable.
+- A stalled session can still be resumed later if its work is salvageable. Use
+  `session fork` via `opencode api` to salvage finished-but-unwritten work into a
+  fresh session instead of redoing it.
 
 Keep units small so a stall is cheap.
 

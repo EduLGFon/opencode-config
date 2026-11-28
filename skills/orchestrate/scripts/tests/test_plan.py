@@ -104,7 +104,8 @@ class PlanTestCase(unittest.TestCase):
         self.assertEqual(data["policy"], "default")
         self.assertEqual(self.wave_ids(data), [["u1", "u2"], ["u3"]])
         self.assertEqual(data["order"], ["u1", "u2", "u3"])
-        self.assertEqual(data["warnings"], [])
+        self.assertEqual(len(data["warnings"]), 1)
+        self.assertIn("share beam-free", data["warnings"][0])
         # beam-free is a free model: estimated cost is 0.0.
         self.assertEqual(data["estimate_usd"], 0.0)
         for wave in data["waves"]:
@@ -347,6 +348,35 @@ class PlanTestCase(unittest.TestCase):
         self.assertEqual(code, 0, err)
         data = json.loads(out)
         self.assertEqual(data["manifest"], str(tasklib.manifest_path(spec["task"])))
+
+    def test_same_wave_shared_model_warns(self):
+        spec = self.make_spec(
+            [base_unit("u1"), base_unit("u2", owned_paths=["src/other.ts"])]
+        )
+        code, out, err = self.run_plan(["plan", self.write_spec(spec), "--json"])
+        self.assertEqual(code, 0, err)
+        data = json.loads(out)
+        self.assertTrue(
+            any("share beam-free" in w and "wave 1" in w for w in data["warnings"]),
+            data["warnings"],
+        )
+
+    def test_different_models_share_no_warning(self):
+        spec = self.make_spec(
+            [
+                base_unit("u1"),
+                base_unit(
+                    "u2",
+                    owned_paths=["src/other.ts"],
+                    model="opencode-go/hungerg-free",
+                    implementer_family="hungerg",
+                ),
+            ]
+        )
+        code, out, err = self.run_plan(["plan", self.write_spec(spec), "--json"])
+        self.assertEqual(code, 0, err)
+        data = json.loads(out)
+        self.assertFalse([w for w in data["warnings"] if "share" in w])
 
     def test_write_refuses_overwrite_without_force(self):
         spec = self.make_spec([base_unit("u1")])

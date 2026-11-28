@@ -42,26 +42,12 @@ def check(name: str, status: str, detail: str) -> dict:
     return {"name": name, "status": status, "detail": detail}
 
 
-def policy_suggestions(policy: str, rate_limited: bool) -> list[str]:
-    if not rate_limited:
-        return []
-    if policy == "tier2-only":
-        return [
-            "Rate limits: retry once with the same model and variant, then switch to "
-            "another tier-2 family (see references/models.md); never fall back to a "
-            "free tier or tier 3."
-        ]
-    return [
-        "Rate limits: retry once with the same model and variant, then switch to the "
-        "free twin. A paid tier only with a recorded owner approval "
-        "(see references/models.md); otherwise mark the unit blocked and ask the owner."
-    ]
-
-
-def stalled_suggestion(row: dict) -> str:
+def stalled_suggestion(task: str, row: dict) -> str:
     return (
-        f"{row['id']}: mark the unit and branch blocked; keep the old worktree and "
-        "relaunch in a fresh worktree with a tighter brief."
+        f"{row['id']}: mark the unit and branch blocked; check live state with "
+        f"`supervise.py status --task {task} --unit {row['id']}`, stop the child with "
+        f"`supervise.py interrupt --task {task} --unit {row['id']} --reason \"...\"`, "
+        "then relaunch in a fresh worktree with a tighter brief."
     )
 
 
@@ -154,6 +140,9 @@ def evaluate(
     rate_detail = ", ".join(
         f"{entry['model']}: {entry['count']}" for entry in data["rate_limits"]
     )
+    cooldowns = {
+        row["model"]: row for row in tasklib.rate_cooldowns(manifest, rate_window, at=at)
+    }
     if rate_total >= RATE_ATTENTION:
         checks.append(
             check(
@@ -179,6 +168,18 @@ def evaluate(
         checks.append(
             check("rate_limits", "ok", f"no rate-limit errors in {rate_window}m")
         )
+
+    fanout = tasklib.active_model_fanout(manifest)
+    if fanout:
+        detail = "; ".join(
+            f"{group['model']}: {', '.join(group['units'])}" for group in fanout
+        )
+        checks.append(check("fanout", "attention", f"shared model: {detail}"))
+        attention.extend(
+            f"{group['model']} shared by {', '.join(group['units'])}" for group in fanout
+        )
+    else:
+        checks.append(check("fanout", "ok", "no shared model across active units"))
 
     if exceeded:
         checks.append(
@@ -216,17 +217,35 @@ def evaluate(
     else:
         checks.append(check("budget", "ok", f"${budget['spent_usd']:.4f} / no usable limit"))
 
+    slug = manifest.get("task", "")
     suggestions: list[str] = []
     for row in stalled_rows:
-        suggestions.append(stalled_suggestion(row))
-    suggestions.extend(policy_suggestions(data["policy"], rate_total >= RATE_ATTENTION))
+        suggestions.append(stalled_suggestion(slug, row))
+    if rate_total >= RATE_ATTENTION:
+        for entry in data["rate_limits"]:
+            text = tasklib.suggest_fallback(entry["model"], data["policy"])
+            cooling = cooldowns.get(entry["model"])
+            if cooling and cooling.get("cooling"):
+                text += f" Treat {entry['model']} as on cooldown: do not launch it until {cooling['cooldown_until']}."
+            suggestions.append(text)
+        suggestions.append(
+            f"Confirm live limits with `supervise.py probe --task {slug} --record` "
+            f"and record misses with `task.py rate-limit --task {slug} --unit <id> "
+            "--error \"<provider text>\"`."
+        )
+    for group in fanout:
+        suggestions.append(
+            f"{group['model']} is shared by {', '.join(group['units'])}: spread "
+            "concurrent units across families (see models.md free twins) or stagger "
+            f"their launches; check live state with `supervise.py probe --task {slug}`."
+        )
     if exceeded or warned:
         suggestions.append(budget_suggestion(data, exceeded))
 
     data["attention"] = attention
     if stalled_rows or exceeded:
         exit_code = 2
-    elif overdue_rows or rate_total >= RATE_ATTENTION or warned:
+    elif overdue_rows or rate_total >= RATE_ATTENTION or warned or fanout:
         exit_code = 1
     else:
         exit_code = 0

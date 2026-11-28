@@ -45,6 +45,8 @@ ACTIVE_STATES = {
 TERMINAL_STATES = {"merged", "blocked", "noop", "discarded"}
 EFFORT_MINUTES = {"low": 15, "medium": 30, "high": 60, "xhigh": 60, "max": 90}
 RISK_REVIEWS = {"normal": 1, "security": 2, "persistent-data": 2, "public-api": 2}
+RATE_COOLDOWN_MIN = 10
+FANOUT_WARN = 2
 ROLES = {"worker", "reviewer", "explore", "utility"}
 REPORT_STATUSES = {
     "worker": {"DONE", "BLOCKED", "NO-OP"},
@@ -55,6 +57,7 @@ REPORT_STATUSES = {
 SEVERITIES = {"blocker", "major", "minor", "nit"}
 
 _MODEL_CACHE: tuple[dict[str, int], dict[str, tuple[float, float]]] | None = None
+_FREE_TWIN_CACHE: dict[str, str | None] | None = None
 
 
 # --------------------------------------------------------------------------- time
@@ -288,6 +291,136 @@ def price_for(model: str | None) -> tuple[float, float]:
 def cost_usd(model: str | None, tokens_in: int, tokens_out: int) -> float:
     price_in, price_out = price_for(model)
     return round((tokens_in / 1_000_000) * price_in + (tokens_out / 1_000_000) * price_out, 6)
+
+
+def free_twins() -> dict[str, str | None]:
+    """Free-model fallback per model base, from the Free twins table in models.md.
+
+    Value is the twin base, or None when the row says there is no free twin.
+    """
+    global _FREE_TWIN_CACHE
+    if _FREE_TWIN_CACHE is not None:
+        return _FREE_TWIN_CACHE
+    twins: dict[str, str | None] = {}
+    in_table = False
+    path = SKILL_DIR / "references" / "models.md"
+    try:
+        lines = path.read_text().splitlines()
+    except OSError:
+        _FREE_TWIN_CACHE = twins
+        return twins
+    for line in lines:
+        if line.startswith("## Free twins"):
+            in_table = True
+            continue
+        if in_table and line.startswith("## "):
+            break
+        if not in_table:
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if len(cells) != 2 or line.startswith("| ---"):
+            continue
+        if re.sub(r"`[^`]+`", "", cells[0]).strip(" -"):
+            continue
+        left = re.search(r"`([^`]+)`", cells[0])
+        if not left:
+            continue
+        if cells[1].lstrip().lower().startswith("none"):
+            twins[model_base(left.group(1))] = None
+            continue
+        right = re.search(r"`([^`]+)`", cells[1])
+        twins[model_base(left.group(1))] = (
+            model_base(right.group(1)) if right else None
+        )
+    _FREE_TWIN_CACHE = twins
+    return twins
+
+
+def suggest_fallback(model: str | None, policy: str) -> str:
+    """One-line model-fallback suggestion for a rate-limited model."""
+    base = model_base(model) if model else "unknown model"
+    twin = free_twins().get(base)
+    if policy == "tier2-only":
+        return (
+            f"{base or 'unknown model'} is rate limited: retry once, then switch to "
+            "another tier-2 family (see references/models.md); never fall back to a "
+            "free tier or tier 3."
+        )
+    if twin and twin != base:
+        return (
+            f"{base} is rate limited: retry once with the same model and variant, "
+            f"then switch to the free twin {twin}. A paid tier only with a recorded "
+            "owner approval (see references/models.md); otherwise mark the unit "
+            "blocked and ask the owner."
+        )
+    return (
+        f"{base} is rate limited: retry once with the same model and variant, then "
+        "switch to the free twin. A paid tier only with a recorded owner approval "
+        "(see references/models.md); otherwise mark the unit blocked and ask the owner."
+    )
+
+
+def active_model_fanout(manifest: dict) -> list[dict]:
+    """Active units sharing one model base, grouped for rate-limit risk.
+
+    Returns [{model, units}] for bases used by FANOUT_WARN or more active units.
+    """
+    groups: dict[str, list[str]] = {}
+    for uid, unit in (manifest.get("units") or {}).items():
+        if unit.get("state") not in ACTIVE_STATES:
+            continue
+        model = unit.get("model")
+        if not model:
+            continue
+        groups.setdefault(model_base(model), []).append(uid)
+    return [
+        {"model": base, "units": sorted(uids)}
+        for base, uids in sorted(groups.items())
+        if len(uids) >= FANOUT_WARN
+    ]
+
+
+def rate_cooldowns(
+    manifest: dict,
+    window_min: int = 30,
+    cooldown_min: int = RATE_COOLDOWN_MIN,
+    at: datetime | None = None,
+) -> list[dict]:
+    """Per-model rate-limit state: error count, last hit and cooldown expiry."""
+    now = at or datetime.now(timezone.utc)
+    cutoff = now - timedelta(minutes=window_min)
+    hits: dict[str, list[str]] = {}
+    for call in manifest.get("calls", []):
+        error = call.get("error")
+        if not error or not RATE_RE.search(str(error)):
+            continue
+        called_at = parse_time(call.get("at"))
+        if called_at and called_at < cutoff:
+            continue
+        key = call.get("model") or "unknown"
+        hits.setdefault(key, []).append(call.get("at"))
+    result = []
+    for model, stamps in sorted(hits.items()):
+        last = max(s for s in stamps if s) if stamps else None
+        parsed = parse_time(last) if last else None
+        until = (
+            (parsed + timedelta(minutes=cooldown_min)).isoformat(timespec="seconds").replace(
+                "+00:00", "Z"
+            )
+            if parsed
+            else None
+        )
+        cooling = bool(parsed and parsed + timedelta(minutes=cooldown_min) > now)
+        result.append(
+            {
+                "model": model,
+                "count": len(stamps),
+                "last": last,
+                "cooldown_until": until,
+                "cooling": cooling,
+            }
+        )
+    return result
 
 
 # ------------------------------------------------------------------- validation
