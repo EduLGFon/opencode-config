@@ -127,6 +127,7 @@ All figures are planning estimates, not measured facts.
 - [x] Model fan-out guard: `plan.py` warns per wave, `watch.py` warns live, max two active units per free model.
 - [x] `orchestrate-supervisor` plugin: `supervise_status/probe/cancel` model tools with caller-subtree scoping.
 - [x] Session IDs recorded at launch and printed in briefs, so silent children stay addressable.
+- [x] Orphan detection: `supervise.py orphans` finds shell jobs whose owning session is idle; `full_codemode` enables the native session+job+subagent interrupt.
 
 ## 10. Do not do
 

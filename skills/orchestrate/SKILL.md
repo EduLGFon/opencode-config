@@ -264,10 +264,12 @@ Full matrix, stall bounds, caps and task budget: `references/escalation.md`.
   (`supervise.py interrupt --task <slug> --unit <id> --reason "..."`), mark the
   unit blocked and stop spending. The detector never changes state and never
   stops a child; the orchestrator decides and `supervise.py` acts.
-- A stall is only observable when you next get a turn, and a rate-limited child
-  looks identical to a working one until probed. Check live state with
-  `supervise.py status --task <slug>` and rate limits with
-  `supervise.py probe --task <slug> --record` before declaring a stall. Keep the
+- Check live state with `supervise.py status --task <slug>` and rate limits with
+  `supervise.py probe --task <slug> --record` before declaring a stall. Add
+  `supervise.py orphans --task <slug>`: a shell job whose session is idle is an
+  orphan, and the tool part's `running` status is not evidence of work.
+  Use the native `tools.opencode.session.interrupt` when `full_codemode` is on;
+  it stops the session, its background jobs and its subagents in one call. Keep the
   stalled worktree and branch, mark them blocked, and never remove, rebase or
   merge them while the child may still be running. Start a fresh worktree for the
   retry; the old session stays interruptible by ID.
@@ -342,6 +344,10 @@ Detailed G3/G4 procedure: `references/integration.md`.
   including reviewers and utility, until the owner changes the recorded policy.
 - Other orchestrators may be active: disjoint ownership, unique names, shared-state
   checks before merge, never disturb unrelated work.
+- Only the orchestrator may interrupt sessions or cancel background jobs. Worker,
+  reviewer, utility and explore agents deny `opencode_session_interrupt`,
+  `supervise_cancel` and `supervise_orphans` in their permissions; never grant
+  those to a subagent.
 - Workers never push, deploy, run migrations against shared data or rewrite history.
   Subagents never launch subagents.
 - Fail closed: a check that cannot run is a failure, not a pass.

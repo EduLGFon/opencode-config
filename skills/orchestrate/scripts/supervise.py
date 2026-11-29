@@ -2,20 +2,24 @@
 """Live subagent supervision for orchestration tasks.
 
 Wraps `opencode api` (method-path form) so the orchestrator can observe and stop
-only the sessions its own task launched. Read-only except for `interrupt` and
-`cancel-job`, which are scoped to sessions recorded in the task manifest.
+only the sessions its own task launched. Read-only except for `interrupt`,
+`cancel-job` and `orphans --cancel`, which are scoped to sessions recorded in the
+task manifest.
 
 Examples:
     supervise.py status --task demo
     supervise.py status --task demo --json --unit u1
     supervise.py probe --task demo --record
+    supervise.py orphans --task demo
+    supervise.py orphans --task demo --all --cancel --reason "stale test run"
     supervise.py interrupt --task demo --unit u1 --reason "rate limited, retrying"
     supervise.py cancel-job --task demo --job sh_abc123
 
 `OPENCODE_LOG` overrides the server log path (tests and custom locations).
 `ORCHESTRATE_ROOT` overrides the task root, as with the other scripts.
 
-Exit codes: 0 ok (probe: nothing rate limited), 1 probe found rate limits,
+Exit codes: 0 clean (probe: no limits, orphans: none or all cancelled),
+1 attention (probe found limits, orphans found or partially cancelled),
 2 usage error, API failure or scope refusal.
 """
 
@@ -187,6 +191,7 @@ def session_live(session: str) -> dict:
         "title": info.get("title"),
         "busy": time.get("busy"),
         "idle": time.get("idle"),
+        "outcome": info.get("outcome"),
         "cost": info.get("cost"),
     }
 
@@ -360,6 +365,105 @@ def cmd_probe(args: argparse.Namespace) -> int:
     return 1 if limited else 0
 
 
+def cmd_orphans(args: argparse.Namespace) -> int:
+    """List running shell jobs whose owning session is no longer active.
+
+    By default only jobs owned by sessions recorded in this task are considered.
+    `--all` widens discovery to every running shell job on the server (read-only).
+    `--cancel` stops each discovered orphan through the job API and records it.
+    """
+    manifest = tasklib.load(args.task)
+    known = known_sessions(manifest)
+    try:
+        jobs = api("get", "/api/experimental/job")
+        active = api("get", "/api/session/active")
+    except RuntimeError as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 2
+    if not isinstance(jobs, list):
+        jobs = []
+    active_ids = set(active) if isinstance(active, dict) else set()
+    now = datetime.now(timezone.utc)
+    rows = []
+    for job in jobs:
+        if job.get("kind") != "shell" or job.get("status") != "running":
+            continue
+        owner = job.get("sessionID") or (job.get("metadata") or {}).get("sessionID")
+        if not owner:
+            continue
+        if not args.all and owner not in known:
+            continue
+        if owner in active_ids:
+            continue
+        started = (job.get("time") or {}).get("started")
+        started_at = datetime.fromtimestamp(started / 1000, timezone.utc) if started else None
+        age = (now - started_at).total_seconds() / 60.0 if started_at else None
+        if age is not None and age < args.min_age:
+            continue
+        live = session_live(owner)
+        rows.append(
+            {
+                "job": job.get("id"),
+                "session": owner,
+                "unit": known.get(owner),
+                "age_min": round(age, 1) if age is not None else None,
+                "session_outcome": live.get("outcome"),
+                "command": (job.get("command") or job.get("title") or "")[:200],
+                "owned": owner in known,
+            }
+        )
+
+    cancelled: list[str] = []
+    refused: list[str] = []
+    if args.cancel:
+        for row in rows:
+            if not row["owned"] and not args.allow_foreign:
+                refused.append(row["job"])
+                continue
+            try:
+                api("post", f"/api/experimental/job/{row['job']}/cancel")
+            except RuntimeError as error:
+                print(f"ERROR: cancel {row['job']}: {error}", file=sys.stderr)
+                refused.append(row["job"])
+                continue
+            cancelled.append(row["job"])
+            tasklib.append_event(
+                args.task,
+                {
+                    "type": "cancel_orphan",
+                    "job": row["job"],
+                    "unit": row["unit"],
+                    "session": row["session"],
+                    "reason": args.reason,
+                },
+            )
+
+    result = {
+        "task": args.task,
+        "orphans": rows,
+        "cancelled": cancelled,
+        "refused": refused,
+    }
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        for row in rows:
+            print(
+                f"{row['job']}  session={row['session']}  unit={row['unit'] or '-'}  "
+                f"age={row['age_min'] or '-'}m  outcome={row['session_outcome'] or '-'}"
+            )
+            print(f"    {row['command']}")
+        if cancelled:
+            print(f"cancelled: {', '.join(cancelled)}")
+        if refused:
+            print(f"refused (not owned by task): {', '.join(refused)}")
+    if refused:
+        return 2
+    if args.cancel:
+        return 0 if len(cancelled) == len(rows) else 1
+    return 1 if rows else 0
+
+
 def cmd_interrupt(args: argparse.Namespace) -> int:
     manifest = tasklib.load(args.task)
     if args.unit:
@@ -466,6 +570,22 @@ def build_parser() -> argparse.ArgumentParser:
     probe.add_argument("--log-window", type=int, default=LOG_WINDOW_MIN)
     probe.add_argument("--record", action="store_true", help="record hits as rate-limit calls")
     probe.set_defaults(func=cmd_probe)
+
+    orphans = sub.add_parser(
+        "orphans", help="list running shell jobs whose owning session is idle"
+    )
+    orphans.add_argument("--task", required=True)
+    orphans.add_argument("--json", action="store_true")
+    orphans.add_argument("--all", action="store_true", help="scan every job on the server")
+    orphans.add_argument(
+        "--min-age", type=float, default=5.0, metavar="MIN", help="minimum job age (default 5)"
+    )
+    orphans.add_argument("--cancel", action="store_true", help="cancel each discovered orphan")
+    orphans.add_argument(
+        "--reason", default="orphaned background shell", help="audit reason for --cancel"
+    )
+    orphans.add_argument("--allow-foreign", action="store_true")
+    orphans.set_defaults(func=cmd_orphans)
 
     interrupt = sub.add_parser("interrupt", help="interrupt one task session")
     interrupt.add_argument("--task", required=True)

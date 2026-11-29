@@ -10,6 +10,15 @@ permissions:
   - action: edit
     resource: "*"
     effect: deny
+  - action: opencode_session_interrupt
+    resource: "*"
+    effect: deny
+  - action: "*"
+    resource: "supervise_cancel"
+    effect: deny
+  - action: "*"
+    resource: "supervise_orphans"
+    effect: deny
   - action: subagent
     resource: "*"
     effect: deny

@@ -22,17 +22,26 @@ import tasklib  # noqa: E402
 SES = "ses_AAA11111111111111111111"
 PARENT = "ses_PARENT0000000000000000"
 CLEAN = "ses_CLEAN2222222222222222"
+BUSY = "ses_BUSY33333333333333333"
+IDLE = "ses_IDLE44444444444444444"
+FOREIGN = "ses_FOREIGN555555555555555"
 
 
 STUB_TEMPLATE = """#!/usr/bin/env bash
 echo "$@" >> "$OPENCODE_STUB_CALLS"
 case "$*" in
   *"get /api/session/active"*)
-    echo '{"data":{"@@SES@@":{"type":"running"}}}' ;;
+    echo '{"data":{"@@SES@@":{"type":"running"},"@@BUSY@@":{"type":"running"}}}' ;;
   *"session.get"*"sessionID=@@SES@@"*)
-    echo '{"data":{"id":"@@SES@@","parentID":"@@PARENT@@","agent":"worker","model":{"id":"beam-free","providerID":"opencode","variant":"max"},"time":{"busy":1,"idle":2},"title":"w","cost":0}}' ;;
+    echo '{"data":{"id":"@@SES@@","parentID":"@@PARENT@@","agent":"worker","model":{"id":"beam-free","providerID":"opencode","variant":"max"},"time":{"busy":1,"idle":2},"title":"w","cost":0,"outcome":"succeeded"}}' ;;
   *"session.get"*"sessionID=@@CLEAN@@"*)
-    echo '{"data":{"id":"@@CLEAN@@","agent":"worker","model":{"id":"hungerg-free","providerID":"opencode-go","variant":"none"},"time":{"busy":1,"idle":1},"title":"c","cost":0}}' ;;
+    echo '{"data":{"id":"@@CLEAN@@","agent":"worker","model":{"id":"hungerg-free","providerID":"opencode-go","variant":"none"},"time":{"busy":1,"idle":1},"title":"c","cost":0,"outcome":"succeeded"}}' ;;
+  *"session.get"*"sessionID=@@BUSY@@"*)
+    echo '{"data":{"id":"@@BUSY@@","agent":"worker","model":{"id":"beam-free","providerID":"opencode","variant":"max"},"time":{"busy":1,"idle":0},"title":"b","cost":0}}' ;;
+  *"session.get"*"sessionID=@@IDLE@@"*)
+    echo '{"data":{"id":"@@IDLE@@","agent":"reviewer","model":{"id":"beam-free","providerID":"opencode","variant":"max"},"time":{"busy":1,"idle":2},"title":"i","cost":0,"outcome":"succeeded"}}' ;;
+  *"session.get"*"sessionID=@@FOREIGN@@"*)
+    echo '{"data":{"id":"@@FOREIGN@@","agent":"worker","model":{"id":"beam-free","providerID":"opencode","variant":"max"},"time":{"busy":1,"idle":2},"title":"f","cost":0,"outcome":"succeeded"}}' ;;
   *"get /api/session/@@SES@@/message"*)
     echo '{"data":[{"id":"m1","type":"assistant","content":[{"type":"text","text":"Rate limit exceeded. Please try again later."}]}]}' ;;
   *"get /api/session/@@CLEAN@@/message"*)
@@ -40,18 +49,12 @@ case "$*" in
   *"post /api/session/"*"/interrupt"*)
     echo '{"interrupted":true}' ;;
   *"get /api/experimental/job"*)
-    echo '{"data":[{"id":"sh_1","kind":"shell","status":"running","sessionID":"@@SES@@"},{"id":"ses_X","kind":"subagent","status":"running","sessionID":"@@PARENT@@","childSessionID":"ses_Y"}]}' ;;
+    echo '{"data":[{"id":"sh_1","kind":"shell","status":"running","sessionID":"@@SES@@","time":{"started":@@OLD_TS@@},"command":"git status"},{"id":"sh_idle","kind":"shell","status":"running","sessionID":"@@IDLE@@","time":{"started":@@OLD_TS@@},"command":"flutter test stuck.dart | tail -30"},{"id":"sh_busy","kind":"shell","status":"running","sessionID":"@@BUSY@@","time":{"started":@@NOW_TS@@},"command":"npm test"},{"id":"sh_foreign","kind":"shell","status":"running","sessionID":"@@FOREIGN@@","time":{"started":@@OLD_TS@@},"command":"foreign job"},{"id":"ses_X","kind":"subagent","status":"running","sessionID":"@@PARENT@@","childSessionID":"ses_Y"}]}' ;;
   *"post /api/experimental/job/"*"/cancel"*)
     echo '{}' ;;
   *) echo '{"error":"unexpected call"}' >&2; exit 1;;
 esac
 """
-
-STUB = (
-    STUB_TEMPLATE.replace("@@SES@@", SES)
-    .replace("@@PARENT@@", PARENT)
-    .replace("@@CLEAN@@", CLEAN)
-)
 
 
 class SuperviseTests(unittest.TestCase):
@@ -62,7 +65,21 @@ class SuperviseTests(unittest.TestCase):
         self.bin = self.root / "bin"
         self.bin.mkdir()
         stub = self.bin / "opencode"
-        stub.write_text(STUB)
+        from datetime import datetime, timedelta, timezone
+
+        now_ts = int(datetime.now(timezone.utc).timestamp() * 1000)
+        old_ts = now_ts - 30 * 60 * 1000
+        stub_text = (
+            STUB_TEMPLATE.replace("@@SES@@", SES)
+            .replace("@@PARENT@@", PARENT)
+            .replace("@@CLEAN@@", CLEAN)
+            .replace("@@BUSY@@", BUSY)
+            .replace("@@IDLE@@", IDLE)
+            .replace("@@FOREIGN@@", FOREIGN)
+            .replace("@@OLD_TS@@", str(old_ts))
+            .replace("@@NOW_TS@@", str(now_ts))
+        )
+        stub.write_text(stub_text)
         stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
         (self.root / "calls.log").write_text("")
         self.env = {
@@ -90,6 +107,15 @@ class SuperviseTests(unittest.TestCase):
             started_at="2026-11-27T10:00:00Z",
             model="opencode-go/hungerg-free",
             session=CLEAN,
+        )
+        manifest["units"]["u3"] = tasklib.unit_template(
+            "u3",
+            "finished reviewer",
+            ["src/c.ts"],
+            state="merged",
+            started_at="2026-11-27T10:00:00Z",
+            model="opencode/beam-free#max",
+            session=IDLE,
         )
         tasklib.save("demo", manifest)
         (self.root / "opencode.log").write_text("")
@@ -178,6 +204,57 @@ class SuperviseTests(unittest.TestCase):
                 for call in manifest["calls"]
             )
         )
+
+    # --------------------------------------------------------------- orphans
+
+    def test_orphans_lists_task_owned_idle_shell_only(self) -> None:
+        code, out, err = self.run_cli("orphans", "--task", "demo")
+        self.assertEqual(code, 1, err)
+        self.assertIn("sh_idle", out)
+        self.assertIn("u3", out)
+        self.assertNotIn("sh_busy", out)
+        self.assertNotIn("sh_foreign", out)
+
+    def test_orphans_json_shape(self) -> None:
+        code, out, err = self.run_cli("orphans", "--task", "demo", "--json")
+        self.assertEqual(code, 1, err)
+        payload = json.loads(out)
+        self.assertEqual([row["job"] for row in payload["orphans"]], ["sh_idle"])
+        row = payload["orphans"][0]
+        self.assertEqual(row["unit"], "u3")
+        self.assertEqual(row["session"], IDLE)
+        self.assertEqual(row["session_outcome"], "succeeded")
+        self.assertGreaterEqual(row["age_min"], 29)
+
+    def test_orphans_all_includes_foreign(self) -> None:
+        code, out, err = self.run_cli("orphans", "--task", "demo", "--all")
+        self.assertEqual(code, 1, err)
+        self.assertIn("sh_idle", out)
+        self.assertIn("sh_foreign", out)
+
+    def test_orphans_cancel_task_owned(self) -> None:
+        code, out, err = self.run_cli(
+            "orphans", "--task", "demo", "--cancel", "--reason", "stale test"
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("cancelled: sh_idle", out)
+        calls = self.stub_calls()
+        self.assertIn("post /api/experimental/job/sh_idle/cancel", calls)
+        self.assertNotIn("post /api/experimental/job/sh_foreign/cancel", calls)
+
+    def test_orphans_cancel_refuses_foreign_without_allow(self) -> None:
+        code, out, err = self.run_cli("orphans", "--task", "demo", "--all", "--cancel")
+        self.assertEqual(code, 2, err)
+        self.assertIn("refused", out)
+        self.assertNotIn("post /api/experimental/job/sh_foreign/cancel", self.stub_calls())
+
+    def test_orphans_none_when_no_idle_jobs(self) -> None:
+        manifest = tasklib.load("demo")
+        manifest["units"]["u3"]["session"] = BUSY
+        tasklib.save("demo", manifest)
+        code, out, err = self.run_cli("orphans", "--task", "demo")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(self.run_cli("orphans", "--task", "demo", "--json")[1])["orphans"], [])
 
     # ------------------------------------------------------------- interrupt
 

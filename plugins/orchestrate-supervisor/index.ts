@@ -49,8 +49,7 @@ export const server = async () => ({
         return { output: await runScript(args) }
       },
     }),
-    supervise_probe: tool({
-      description:
+    supervise_probe: tool({      description:
         "Detect live rate limits for an orchestration task's sessions from server logs and recent messages. Read-only unless record is true, which writes rate-limit calls into the task ledger.",
       args: {
         ...taskArgs,
@@ -60,6 +59,24 @@ export const server = async () => ({
         const args = ["probe", "--task", input.task as string, "--json"]
         if (input.unit) args.push("--unit", input.unit as string)
         if (input.record) args.push("--record")
+        return { output: await runScript(args) }
+      },
+    }),
+    supervise_orphans: tool({
+      description:
+        "List running shell jobs whose owning session is idle, scoped to the task. Read-only by default; set cancel to stop each orphan (task-owned only). Exit 1 means orphans were found.",
+      args: {
+        task: tool.schema.string().describe("orchestration task slug"),
+        all: tool.schema.boolean().optional().describe("scan every job on the server"),
+        cancel: tool.schema.boolean().optional().describe("cancel each discovered orphan"),
+        reason: tool.schema.string().optional().describe("audit reason for cancel"),
+      },
+      execute: async (input) => {
+        const args = ["orphans", "--task", input.task as string, "--json"]
+        if (input.all) args.push("--all")
+        if (input.cancel) {
+          args.push("--cancel", "--reason", (input.reason || "orphaned background shell") as string)
+        }
         return { output: await runScript(args) }
       },
     }),

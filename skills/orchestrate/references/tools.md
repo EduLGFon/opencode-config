@@ -72,6 +72,7 @@ and never falls back to free.
 ```text
 supervise.py status --task SLUG [--unit U] [--json]
 supervise.py probe --task SLUG [--unit U] [--json] [--record] [--log-lines N] [--log-window MIN]
+supervise.py orphans --task SLUG [--all] [--json] [--min-age MIN] [--cancel] [--reason TEXT]
 supervise.py interrupt --task SLUG (--unit U | --session SES) --reason TEXT [--caller SES]
 supervise.py cancel-job --task SLUG --job ID [--caller SES]
 ```
@@ -80,14 +81,28 @@ supervise.py cancel-job --task SLUG --job ID [--caller SES]
 per-session model and activity, background jobs) so a silent child becomes
 visible. `probe` scans the server log and recent session messages for 429/quota
 patterns per recorded session; exit 1 means a live rate limit was found,
-`--record` writes it into the ledger. `interrupt` stops one session and records
-an `interrupted` call plus an audit event; `cancel-job` cancels one background
-job after verifying it belongs to the task. Both refuse anything outside the
-task manifest and outside the caller's session subtree unless `--allow-foreign`
+`--record` writes it into the ledger. `orphans` lists running shell jobs whose
+owning session is no longer active (default: task sessions only, jobs at least
+5 minutes old); `--cancel` stops each orphan via the job API with an audit
+event. `interrupt` stops one session and records an `interrupted` call plus an
+audit event; `cancel-job` cancels one background job after verifying it belongs
+to the task. Both refuse anything outside the task manifest and outside the
+caller's session subtree unless `--allow-foreign`
 is passed. Interrupts are soft (a long tool call can finish first) and never
-delete sessions. The `orchestrate-supervisor` plugin exposes the same three
+delete sessions. The `orchestrate-supervisor` plugin exposes the same four
 operations as model tools (`supervise_status`, `supervise_probe`,
-`supervise_cancel`) with the caller wired in automatically.
+`supervise_orphans`, `supervise_cancel`) with the caller wired in automatically.
+
+Background shell caveat: since v2.3.1 a command that hits its foreground
+timeout is moved to the background rather than killed. Its original tool part
+keeps `status: "running"` even after the `<shell ... state="completed">` notice
+arrives (upstream #65438), and interrupting a session does not cancel its
+background shell jobs (upstream #60107). Never trust the tool part as evidence
+of completion: check live jobs with `supervise.py status`, settle them with
+`supervise.py orphans` or `cancel-job`, and prefer `timeout <seconds>` in
+commands. `experimental.full_codemode: true` enables the native
+`tools.opencode.session.interrupt`, which stops a session, its background jobs
+and its subagents together.
 
 ## `preflight.py` — G0
 
