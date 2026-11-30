@@ -45,6 +45,7 @@ Constraints:
 - Read <instruction files> and follow them.
 - <style, compatibility, dependency limits>
 - No new packages unless stated.
+- Shell: set workdir to the worktree; for commands expected past 90s set an explicit timeout (e.g. 180000ms) and handle background notices via the job list, never poll in a loop.
 - Commit all intended files in the worktree with a clear message; do not push.
 - All commits must use the global `user.name` and `user.email`. Do not set a
   per-repo identity, `-c user.*` overrides, `--author`, or `GIT_AUTHOR_*` /

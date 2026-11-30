@@ -91,15 +91,22 @@ you abandon it.
 
 - Interrupt first: `supervise.py interrupt --task <slug> --unit <id> --reason "..."`.
   Interrupts are soft (a long tool call can finish first) and scoped to sessions
-  recorded in the manifest and inside the caller's subtree. Never delete a
-  session: deletion cascades to all of its children. With
-  `experimental.full_codemode` on, `tools.opencode.session.interrupt` stops a
-  session, its background jobs and its subagents together.
+  recorded in the manifest and inside the caller's subtree. The interrupt now
+  cascade-cancels the target session's running shell jobs and reports them as
+  `cancelled_jobs`. Never delete a session: deletion cascades to all of its
+  children. With `experimental.full_codemode` on,
+  `tools.opencode.session.interrupt` stops a session, its background jobs and
+  its subagents together (use it when subagents hang; the API interrupt only
+  stops the session plus its shells).
 - Check `supervise.py orphans --task <slug>` at every turn: a shell whose owning
-  session is idle is an orphan, not evidence of work in progress. Cancel it
-  with `orphans --cancel` (task-owned only) or `cancel-job --job <id>`. A
+  session is idle is an orphan, not evidence of work in progress. A shell that
+  keeps running past `--min-age` inside a still-active session is a suspect
+  (hung build/test in a stalled worker) and is listed separately. Cancel true
+  orphans with `orphans --cancel` (task-owned only) or `cancel-job --job <id>`;
+  never cancel a suspect blindly while its session may still be working. A
   backgrounded shell tool part reports `"running"` forever by design; only the
-  live job list and the `<shell ... state="completed">` notice tell the truth.
+  live job list (with age in `status`) and the `<shell ... state="completed">`
+  notice tell the truth.
 - Keep the stalled worktree and its branch. Do not remove, rebase or merge them
   while the child may still be running.
 - Mark the unit and branch blocked; never reuse them.

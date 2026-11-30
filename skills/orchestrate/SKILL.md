@@ -264,12 +264,14 @@ Full matrix, stall bounds, caps and task budget: `references/escalation.md`.
   (`supervise.py interrupt --task <slug> --unit <id> --reason "..."`), mark the
   unit blocked and stop spending. The detector never changes state and never
   stops a child; the orchestrator decides and `supervise.py` acts.
-- Check live state with `supervise.py status --task <slug>` and rate limits with
-  `supervise.py probe --task <slug> --record` before declaring a stall. Add
-  `supervise.py orphans --task <slug>`: a shell job whose session is idle is an
-  orphan, and the tool part's `running` status is not evidence of work.
-  Use the native `tools.opencode.session.interrupt` when `full_codemode` is on;
-  it stops the session, its background jobs and its subagents in one call. Keep the
+- Check live state with `supervise.py status --task <slug>` (per-job age) and rate
+  limits with `supervise.py probe --task <slug> --record` before declaring a stall.
+  Add `supervise.py orphans --task <slug>`: a shell whose session is idle is an
+  orphan, a shell running past `--min-age` in a still-active session is a suspect,
+  and the tool part's `running` status is not evidence of work.
+  `supervise.py interrupt` cascade-cancels the target's shells; use the native
+  `tools.opencode.session.interrupt` when `full_codemode` is on to also stop
+  subagents in one call. Keep the
   stalled worktree and branch, mark them blocked, and never remove, rebase or
   merge them while the child may still be running. Start a fresh worktree for the
   retry; the old session stays interruptible by ID.

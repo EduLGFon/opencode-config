@@ -272,6 +272,7 @@ def render_worker(ctx: dict) -> str:
             "Constraints:",
             "- Read the repo instruction files (AGENTS.md or docs/AGENTS.md) and follow them.",
             "- No new packages unless stated.",
+            "- Shell: set workdir to the worktree; for commands expected past 90s set an explicit timeout (e.g. 180000ms) and handle background notices via the job list, never poll in a loop.",
             f"- Effort {ctx['effort']}: treat {ctx['effort_bound']} minutes as the stall bound; report BLOCKED before it slips.",
             f"- Risk {ctx['risk']}: this unit needs {ctx['reviews_needed']} independent review(s) from families other than the implementer's.",
             "- Commit all intended files in the worktree with a clear message; do not push.",

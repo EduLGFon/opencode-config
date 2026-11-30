@@ -94,15 +94,20 @@ operations as model tools (`supervise_status`, `supervise_probe`,
 `supervise_orphans`, `supervise_cancel`) with the caller wired in automatically.
 
 Background shell caveat: since v2.3.1 a command that hits its foreground
-timeout is moved to the background rather than killed. Its original tool part
-keeps `status: "running"` even after the `<shell ... state="completed">` notice
-arrives (upstream #65438), and interrupting a session does not cancel its
-background shell jobs (upstream #60107). Never trust the tool part as evidence
-of completion: check live jobs with `supervise.py status`, settle them with
-`supervise.py orphans` or `cancel-job`, and prefer `timeout <seconds>` in
-commands. `experimental.full_codemode: true` enables the native
+timeout (default 120s, set `timeout` in milliseconds per call) is moved to the
+background rather than killed. Its original tool part keeps `status: "running"`
+even after the `<shell ... state="completed">` notice arrives (upstream #65438).
+Never trust the tool part as evidence of completion: check live jobs with
+`supervise.py status` (now shows per-job age), settle true orphans with
+`supervise.py orphans --cancel` or `cancel-job`, and watch `suspects` for
+shells that keep running past `--min-age` inside a still-active session (a hung
+build/test in a stalled worker). `supervise.py interrupt` now cascade-cancels
+the target session's running shell jobs (upstream #60107 workaround) and reports
+them as `cancelled_jobs`. Prefer `timeout <seconds>` in commands and set the
+shell `timeout` param for checks expected past 90s; never poll in a loop.
+`experimental.full_codemode: true` enables the native
 `tools.opencode.session.interrupt`, which stops a session, its background jobs
-and its subagents together.
+and its subagents together (stronger than the API interrupt when subagents hang).
 
 ## `preflight.py` — G0
 
