@@ -36,7 +36,7 @@ from pathlib import Path
 
 import tasklib
 
-API_TIMEOUT = 30
+API_TIMEOUT = 10
 LOG_LINES_DEFAULT = 5000
 LOG_WINDOW_MIN = 30
 
@@ -161,12 +161,37 @@ def log_hits(session: str, lines: int, window_min: int) -> list[dict]:
     return hits
 
 
-def session_live(session: str) -> dict:
-    """Live state for one session: running flag, model, parent, activity."""
+def fetch_active() -> dict | None:
+    """Fetch the live session map once; None on API failure."""
     try:
         active = api("get", "/api/session/active")
-    except RuntimeError as error:
-        return {"session": session, "live": "unknown", "error": str(error)}
+    except RuntimeError:
+        return None
+    return active if isinstance(active, dict) else {}
+
+
+def job_age_min(job: dict, now: datetime) -> float | None:
+    """Age of a background job in minutes, or None when unstamped."""
+    started = (job.get("time") or {}).get("started")
+    if not started:
+        return None
+    try:
+        started_at = datetime.fromtimestamp(started / 1000, timezone.utc)
+    except (OSError, OverflowError, TypeError, ValueError):
+        return None
+    return (now - started_at).total_seconds() / 60.0
+
+
+def session_live(session: str, active: dict | None = None) -> dict:
+    """Live state for one session: running flag, model, parent, activity.
+
+    Pass a cached active map to avoid one API call per unit (N+1 stalls the
+    plugin past its 120s cap on large tasks).
+    """
+    if active is None:
+        active = fetch_active()
+        if active is None:
+            return {"session": session, "live": "unknown", "error": "active lookup failed"}
     running = isinstance(active, dict) and session in active
     try:
         info = api("session.get", "", {"sessionID": session})
@@ -237,6 +262,11 @@ def cmd_status(args: argparse.Namespace) -> int:
         return 2
     if not isinstance(jobs, list):
         jobs = []
+    active = fetch_active()
+    if active is None:
+        print("ERROR: active session lookup failed", file=sys.stderr)
+        return 2
+    now = datetime.now(timezone.utc)
     rows = []
     for uid, unit in sorted(targets.items()):
         session = unit.get("session")
@@ -252,12 +282,20 @@ def cmd_status(args: argparse.Namespace) -> int:
                 }
             )
             continue
-        live = session_live(session)
-        owned = [
-            {"id": job.get("id"), "kind": job.get("kind"), "status": job.get("status")}
-            for job in jobs
-            if job.get("sessionID") == session or job.get("childSessionID") == session
-        ]
+        live = session_live(session, active)
+        owned = []
+        for job in jobs:
+            if job.get("sessionID") != session and job.get("childSessionID") != session:
+                continue
+            age = job_age_min(job, now)
+            owned.append(
+                {
+                    "id": job.get("id"),
+                    "kind": job.get("kind"),
+                    "status": job.get("status"),
+                    "age_min": round(age, 1) if age is not None else None,
+                }
+            )
         rows.append(
             {
                 "unit": uid,
@@ -275,7 +313,11 @@ def cmd_status(args: argparse.Namespace) -> int:
     else:
         for row in rows:
             jobs_text = (
-                ", ".join(f"{j['kind']}:{j['id']}:{j['status']}" for j in row["jobs"])
+                ", ".join(
+                    f"{j['kind']}:{j['id']}:{j['status']}"
+                    + (f":{j['age_min']}m" if j.get("age_min") is not None else "")
+                    for j in row["jobs"]
+                )
                 or "no jobs"
             )
             print(
@@ -295,11 +337,15 @@ def cmd_probe(args: argparse.Namespace) -> int:
         targets = {args.unit: units[args.unit]}
     else:
         targets = {uid: u for uid, u in units.items() if u.get("session")}
+    active = fetch_active()
+    if active is None:
+        print("ERROR: active session lookup failed", file=sys.stderr)
+        return 2
     rows = []
     limited = 0
     for uid, unit in sorted(targets.items()):
         session = unit.get("session")
-        live = session_live(session)
+        live = session_live(session, active)
         logs = log_hits(session, args.log_lines, args.log_window)
         messages = message_hits(session)
         is_limited = bool(logs or messages)
@@ -376,15 +422,19 @@ def cmd_orphans(args: argparse.Namespace) -> int:
     known = known_sessions(manifest)
     try:
         jobs = api("get", "/api/experimental/job")
-        active = api("get", "/api/session/active")
     except RuntimeError as error:
         print(f"ERROR: {error}", file=sys.stderr)
+        return 2
+    active = fetch_active()
+    if active is None:
+        print("ERROR: active session lookup failed", file=sys.stderr)
         return 2
     if not isinstance(jobs, list):
         jobs = []
     active_ids = set(active) if isinstance(active, dict) else set()
     now = datetime.now(timezone.utc)
     rows = []
+    suspects = []
     for job in jobs:
         if job.get("kind") != "shell" or job.get("status") != "running":
             continue
@@ -393,25 +443,27 @@ def cmd_orphans(args: argparse.Namespace) -> int:
             continue
         if not args.all and owner not in known:
             continue
-        if owner in active_ids:
-            continue
-        started = (job.get("time") or {}).get("started")
-        started_at = datetime.fromtimestamp(started / 1000, timezone.utc) if started else None
-        age = (now - started_at).total_seconds() / 60.0 if started_at else None
+        age = job_age_min(job, now)
         if age is not None and age < args.min_age:
             continue
-        live = session_live(owner)
-        rows.append(
-            {
-                "job": job.get("id"),
-                "session": owner,
-                "unit": known.get(owner),
-                "age_min": round(age, 1) if age is not None else None,
-                "session_outcome": live.get("outcome"),
-                "command": (job.get("command") or job.get("title") or "")[:200],
-                "owned": owner in known,
-            }
-        )
+        live = session_live(owner, active)
+        entry = {
+            "job": job.get("id"),
+            "session": owner,
+            "unit": known.get(owner),
+            "age_min": round(age, 1) if age is not None else None,
+            "session_outcome": live.get("outcome"),
+            "live": live.get("live"),
+            "command": (job.get("command") or job.get("title") or "")[:200],
+            "owned": owner in known,
+        }
+        # True orphans: owner gone. Suspects: owner still active but the shell
+        # has run past min_age (hung build/test in a stalled session). The old
+        # code hid suspects, so a stalled worker's shell was invisible.
+        if owner in active_ids:
+            suspects.append(entry)
+            continue
+        rows.append(entry)
 
     cancelled: list[str] = []
     refused: list[str] = []
@@ -441,6 +493,7 @@ def cmd_orphans(args: argparse.Namespace) -> int:
     result = {
         "task": args.task,
         "orphans": rows,
+        "suspects": suspects,
         "cancelled": cancelled,
         "refused": refused,
     }
@@ -453,6 +506,12 @@ def cmd_orphans(args: argparse.Namespace) -> int:
                 f"age={row['age_min'] or '-'}m  outcome={row['session_outcome'] or '-'}"
             )
             print(f"    {row['command']}")
+        for row in suspects:
+            print(
+                f"SUSPECT {row['job']}  session={row['session']}  unit={row['unit'] or '-'}  "
+                f"age={row['age_min'] or '-'}m  live={row.get('live') or '-'} (owner still active)"
+            )
+            print(f"    {row['command']}")
         if cancelled:
             print(f"cancelled: {', '.join(cancelled)}")
         if refused:
@@ -461,7 +520,7 @@ def cmd_orphans(args: argparse.Namespace) -> int:
         return 2
     if args.cancel:
         return 0 if len(cancelled) == len(rows) else 1
-    return 1 if rows else 0
+    return 1 if (rows or suspects) else 0
 
 
 def cmd_interrupt(args: argparse.Namespace) -> int:
@@ -489,6 +548,26 @@ def cmd_interrupt(args: argparse.Namespace) -> int:
     except RuntimeError as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 2
+    # Upstream #60107: interrupting a session does not cancel its background
+    # shell jobs. Cascade-cancel task-owned running shells for this session so
+    # a stalled worker does not keep holding worktree locks and ports.
+    cancelled_jobs: list[str] = []
+    try:
+        jobs = api("get", "/api/experimental/job")
+    except RuntimeError:
+        jobs = []
+    if isinstance(jobs, list):
+        for job in jobs:
+            if job.get("kind") != "shell" or job.get("status") != "running":
+                continue
+            if job.get("sessionID") != session and job.get("childSessionID") != session:
+                continue
+            try:
+                api("post", f"/api/experimental/job/{job.get('id')}/cancel")
+            except RuntimeError as error:
+                print(f"WARN: cancel {job.get('id')}: {error}", file=sys.stderr)
+                continue
+            cancelled_jobs.append(job.get("id"))
     unit_id = known_sessions(manifest).get(session) or args.unit
     manifest = tasklib.load(args.task)
     tasklib.add_call(
@@ -503,9 +582,18 @@ def cmd_interrupt(args: argparse.Namespace) -> int:
     )
     tasklib.save(args.task, manifest)
     tasklib.append_event(
-        args.task, {"type": "interrupt", "unit": unit_id, "session": session, "reason": args.reason}
+        args.task,
+        {
+            "type": "interrupt",
+            "unit": unit_id,
+            "session": session,
+            "reason": args.reason,
+            "cancelled_jobs": cancelled_jobs,
+        },
     )
-    print(json.dumps({"session": session, "result": result}))
+    print(json.dumps({"session": session, "result": result, "cancelled_jobs": cancelled_jobs}))
+    if cancelled_jobs:
+        print(f"cancelled shell jobs: {', '.join(cancelled_jobs)}", file=sys.stderr)
     return 0
 
 

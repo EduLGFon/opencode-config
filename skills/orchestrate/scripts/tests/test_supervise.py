@@ -225,6 +225,10 @@ class SuperviseTests(unittest.TestCase):
         self.assertEqual(row["session"], IDLE)
         self.assertEqual(row["session_outcome"], "succeeded")
         self.assertGreaterEqual(row["age_min"], 29)
+        # Active-but-old shells are suspects, not orphans: sh_1 belongs to SES
+        # (still active) and ran 30m, so it must be visible instead of hidden.
+        self.assertIn("suspects", payload)
+        self.assertEqual([row["job"] for row in payload["suspects"]], ["sh_1"])
 
     def test_orphans_all_includes_foreign(self) -> None:
         code, out, err = self.run_cli("orphans", "--task", "demo", "--all")
@@ -252,9 +256,20 @@ class SuperviseTests(unittest.TestCase):
         manifest = tasklib.load("demo")
         manifest["units"]["u3"]["session"] = BUSY
         tasklib.save("demo", manifest)
+        # sh_idle is now foreign (IDLE no longer recorded), so orphans is empty.
+        # sh_1 (SES, active, 30m old) is a suspect, so exit is 1 (attention).
         code, out, err = self.run_cli("orphans", "--task", "demo")
+        self.assertEqual(code, 1, err)
+        payload = json.loads(self.run_cli("orphans", "--task", "demo", "--json")[1])
+        self.assertEqual(payload["orphans"], [])
+        self.assertEqual([row["job"] for row in payload["suspects"]], ["sh_1"])
+
+    def test_orphans_clean_when_no_old_jobs(self) -> None:
+        code, out, err = self.run_cli("orphans", "--task", "demo", "--min-age", "9999")
         self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(self.run_cli("orphans", "--task", "demo", "--json")[1])["orphans"], [])
+        payload = json.loads(self.run_cli("orphans", "--task", "demo", "--json", "--min-age", "9999")[1])
+        self.assertEqual(payload["orphans"], [])
+        self.assertEqual(payload["suspects"], [])
 
     # ------------------------------------------------------------- interrupt
 
