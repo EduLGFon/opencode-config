@@ -44,21 +44,16 @@ Never retry a dead ID.
 
 | Model | Family | Variants |
 | --- | --- | --- |
-| `beam-free` | beam | low, medium, high, xhigh, max |
-| `hy4-flash-free` | hy | none, high |
-| `iceman-contributor-free` | iceman | none |
-| `hungerg-free` | hungerg | none |
+| `beam-contributor` | beam | low, medium, high, xhigh, max |
+| `muse-spark-1.3-contributor` | muse | minimal, low, medium, high, xhigh |
+| `hy4-flash` | hy | none, high |
 
 ## Tier 2 — paid open models (owner approval required)
 
 | Model | Family | Variants | USD per 1M in/out |
 | --- | --- | --- | --- |
 | `deepseek-v4.1-flash` | deepseek | low, high, max | 0.15 / 0.60 |
-| `muse-spark-1.3-contributor` | muse | minimal, low, medium, high, xhigh | 0.10 / 0.20 |
-| `glm-5.3-flash` | glm | low, high, max | 0.15 / 0.50 |
-| `hy3` | hy | none, low, high | 0.14 / 0.58 |
 | `mimo-v2.6-flash` | mimo | none | 0.14 / 0.28 |
-| `minimax-m3.1-flash` | minimax | low, medium, high, xhigh, max | 0.15 / 0.60 |
 | `qwen3.8-flash` | qwen | none, low, medium, xhigh | 0.15 / 0.47 |
 
 Tier 2 is the cost-capped open-model pool. It is NOT pre-approved: every tier 2
