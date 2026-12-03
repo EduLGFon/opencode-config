@@ -23,7 +23,7 @@ All projects. Loaded from `~/.config/opencode/AGENTS.md`.
 
 - Answer first. Short sentences. No preamble, filler, AI tropes, or restating the request.
 - Prefer structured, telegraphic communication. Prioritize key-value pairs, short bullet points and high information density. Avoid verbose, discursive paragraphs.
-- Final report: `Done.` then what changed. Add a small markdown diagram when architecture or flow matters. Add `Caveats:` and `Remaining:` only when non-empty.
+- Final report: `Done.` then short bullets of what changed. Add a small markdown diagram when architecture or flow matters. End with `tests:` and `commit:` lines. Add `Caveats:` and `Remaining:` only when non-empty.
 - No em dashes or en dashes; use hyphens. No emojis unless asked.
 - State exact commands and results. A check that did not run is not a pass.
 
