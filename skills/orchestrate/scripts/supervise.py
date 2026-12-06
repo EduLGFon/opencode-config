@@ -467,8 +467,11 @@ def cmd_orphans(args: argparse.Namespace) -> int:
 
     cancelled: list[str] = []
     refused: list[str] = []
+    cancel_targets = list(rows)
+    if args.cancel and getattr(args, "cancel_suspects", False):
+        cancel_targets = cancel_targets + list(suspects)
     if args.cancel:
-        for row in rows:
+        for row in cancel_targets:
             if not row["owned"] and not args.allow_foreign:
                 refused.append(row["job"])
                 continue
@@ -487,6 +490,7 @@ def cmd_orphans(args: argparse.Namespace) -> int:
                     "unit": row["unit"],
                     "session": row["session"],
                     "reason": args.reason,
+                    "suspect": row in suspects,
                 },
             )
 
@@ -519,7 +523,8 @@ def cmd_orphans(args: argparse.Namespace) -> int:
     if refused:
         return 2
     if args.cancel:
-        return 0 if len(cancelled) == len(rows) else 1
+        expected = len(rows) + (len(suspects) if getattr(args, "cancel_suspects", False) else 0)
+        return 0 if len(cancelled) == expected else 1
     return 1 if (rows or suspects) else 0
 
 
@@ -669,6 +674,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--min-age", type=float, default=5.0, metavar="MIN", help="minimum job age (default 5)"
     )
     orphans.add_argument("--cancel", action="store_true", help="cancel each discovered orphan")
+    orphans.add_argument(
+        "--cancel-suspects", action="store_true",
+        help="with --cancel, also cancel shells still owned by an active session (hung builds/tests)",
+    )
     orphans.add_argument(
         "--reason", default="orphaned background shell", help="audit reason for --cancel"
     )

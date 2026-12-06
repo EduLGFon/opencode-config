@@ -105,6 +105,18 @@ build/test in a stalled worker). `supervise.py interrupt` now cascade-cancels
 the target session's running shell jobs (upstream #60107 workaround) and reports
 them as `cancelled_jobs`. Prefer `timeout <seconds>` in commands and set the
 shell `timeout` param for checks expected past 90s; never poll in a loop.
+
+Pipe caveat (root cause of most "finished but still running" shells): never run
+`cmd ... 2>&1 | tail -N` (or any `... | tail/head`). When `cmd` spawns child
+processes (flutter, dart, node, pytest workers), those children inherit the
+write end of the pipe, so `tail` keeps waiting for EOF after the main process
+exits and the shell job stays "running" for minutes. Repro:
+`(echo done; (sleep 5 &)) | tail -4` returns only after 5s. Fix: redirect to a
+file and tail the file instead:
+`cmd ... > /tmp/scratchpad/out.log 2>&1; tail -N /tmp/scratchpad/out.log`.
+The file tail returns immediately. For suspect shells that already hang, use
+`supervise.py orphans --cancel --cancel-suspects` (cancels shells still owned
+by an active session) or `cancel-job`.
 `experimental.full_codemode: true` enables the native
 `tools.opencode.session.interrupt`, which stops a session, its background jobs
 and its subagents together (stronger than the API interrupt when subagents hang).

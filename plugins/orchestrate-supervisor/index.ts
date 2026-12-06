@@ -53,7 +53,7 @@ function runScript(args: Array<string>, signal?: AbortSignal): Promise<string> {
 
 type StatusInput = { task: string; unit?: string }
 type ProbeInput = { task: string; unit?: string; record?: boolean }
-type OrphansInput = { task: string; all?: boolean; cancel?: boolean; reason?: string }
+type OrphansInput = { task: string; all?: boolean; cancel?: boolean; cancelSuspects?: boolean; reason?: string }
 type CancelInput = { task: string; unit?: string; session?: string; reason: string }
 
 type ToolContext = {
@@ -123,6 +123,7 @@ export default Plugin.define({
             task: { type: "string", description: "orchestration task slug" },
             all: { type: "boolean", description: "scan every job on the server" },
             cancel: { type: "boolean", description: "cancel each discovered orphan" },
+           cancelSuspects: { type: "boolean", description: "with cancel, also cancel shells still owned by an active session (hung builds/tests)" },
             reason: { type: "string", description: "audit reason for cancel" },
           },
           required: ["task"],
@@ -135,6 +136,7 @@ export default Plugin.define({
           if (argsIn.all) args.push("--all")
           if (argsIn.cancel) {
             args.push("--cancel", "--reason", argsIn.reason || "orphaned background shell")
+            if (argsIn.cancelSuspects) args.push("--cancel-suspects")
           }
           return { content: await runScript(args, (context as ToolContext).signal) }
         },
