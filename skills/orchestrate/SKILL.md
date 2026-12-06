@@ -302,9 +302,9 @@ Detailed G3/G4 procedure: `references/integration.md`.
    Post-merge checks run through a reviewer or a utility doing read-only checks. If
    they fail, revert the unit's merge with a new commit immediately so the target
    stays green, then report.
-6. After merge, remove the worktree, delete the merged unit branch if the repo
-   allows it, and run `git worktree prune`. Keep blocked worktrees until the report;
-   force removal only with owner approval.
+6. After merge, move the worktree directory to trash (never delete it), retain or
+   move the merged unit branch to trash if the repo allows it, and run `git worktree prune`.
+   Keep blocked worktrees until the report; moving to trash requires owner approval.
 
 ## 8. Report
 
@@ -357,6 +357,7 @@ Detailed G3/G4 procedure: `references/integration.md`.
   A missing or invalid report block is incomplete evidence; prose alone is not G2.
 - Never hand-edit `task.json`, a report or a brief to make a gate pass. Fix the
   evidence or mark the unit blocked. Full command logs go to `evidence/`, not chat.
+- Never permanently delete files or folders; move them to trash instead and record the path.
 - Ask the owner with the `question` tool for tier 3 models (including lifting
   `tier2-only`), non-git repos, ambiguity, force removal and destructive git
   operations. Tier 2 is never prompted for under `default`; it is used only after

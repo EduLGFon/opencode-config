@@ -114,14 +114,14 @@ Never leave a known-broken integration target while other units merge on top.
 
 ## 7. Cleanup
 
-- After merge or explicit discard: `worktree_remove`.
-- Delete the merged unit branch if the repository allows it; otherwise record why it
+- After merge or explicit discard: move the worktree directory to trash (never delete it).
+- Retain the merged unit branch, or move it to trash if the repository allows it; otherwise record why it
   is retained.
 - Run `git worktree prune` after removal.
 - Blocked units: keep the worktree until the report is written; it is the failure
-  evidence. Remove it afterward.
-- Forced removal requires owner approval through the `question` tool.
-- Never remove a worktree another orchestrator created.
+  evidence. Move it to trash afterward.
+- Moving to trash requires owner approval through the `question` tool.
+- Never move a worktree another orchestrator created.
 
 ## 8. Concurrent orchestrators
 
