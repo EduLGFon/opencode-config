@@ -116,7 +116,7 @@ Global defaults: ~/.config/opencode/AGENTS.md
 
 This checklist summarizes the rules above; the topical rule is authoritative.
 
-- Over-documentation or status diaries. Long preambles. Re-reading the whole repo. Re-running passed checks. Extra plan or walkthrough files. Unverified claims. Asking permission for normal reversible steps. `sleep` or polling. Repeated `cd` or env exports. Stale `TODO`/`DECISIONS`. Em dashes. Emojis. Unrelated refactors. Hidden failures. Invented commands.
+- Over-documentation or status diaries. Long preambles. Re-reading the whole repo. Re-running passed checks. Extra plan or walkthrough files. Unverified claims. Asking permission for normal reversible steps. `sleep` or polling. Repeated `cd` or env exports. Stale `TODO`/`DECISIONS`. Em dashes. Emojis. Unrelated refactors. Hidden failures. Invented commands. Shell pipelines ending in `tail`/`head` (`cmd | tail -N`): grandchild processes inherit the pipe and the job never exits. Redirect to a file then tail it.
 
 ## Definition of done
 
