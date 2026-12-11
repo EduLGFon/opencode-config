@@ -24,9 +24,9 @@ only the file for the phase you are in.
 Run the mechanical loop through `pipeline.py` (`run-unit` or `run-task`). The
 pipeline owns the worktree, worker launch, report ingest, review, failure
 forwarding, gates and merge; see `references/pipeline.md`. Start it as a
-background shell and end the turn; the harness wakes you when it exits. Use the
-manual flow in this file for planning, exceptions and anything the pipeline stops
-on.
+background shell and end the turn; the harness wakes you when it exits. Read
+`--summary` output, not `--json`, which is for debugging. Use the manual flow in
+this file for planning, exceptions and anything the pipeline stops on.
 
 Keep the orchestrator context small: read only the manifest, reports, briefs,
 references and instruction files. Send source reads, diffs, screenshots and log
@@ -46,7 +46,8 @@ The helpers in `scripts/` enforce the gates instead of relying on memory:
 | `pipeline.py` | Drive worker, review, failure forwarding, gates and merge |
 | `integrate.py` | One-shot premerge, rebase, range-diff, merge, smoke |
 | `agentapi.py` | Server API client for pipeline sessions |
-| `validate-models.py` | Validate model IDs, variants and catalog drift |
+| `validate-models.py` | Validate model IDs, variants, agent defaults and catalog drift |
+| `session.py` | Compare or fix the model variant pinned to the current session |
 
 A tool that cannot run is a failure, not a pass. Never hand-edit `task.json` or a
 report to make a gate pass.
@@ -67,6 +68,9 @@ Investigate (delegate to `explore`) → plan → design contracts → implement
 
 ## 1. Preflight
 
+0. Run `python3 scripts/session.py check`. A session keeps the model variant it
+   started with; if it does not match `agents/orchestrator.md`, run
+   `session.py set --model <configured>` before planning.
 1. Run `git rev-parse --show-toplevel`. If it fails, ask the owner with the
    `question` tool; worktrees and rebases need git. If the task proceeds without
    git, record the decision after the manifest exists.

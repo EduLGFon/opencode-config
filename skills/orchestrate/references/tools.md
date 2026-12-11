@@ -7,6 +7,7 @@ product repository. `ORCHESTRATE_ROOT` overrides the root for tests.
 ## End-to-end flow
 
 ```text
+session.py            session model variant matches the agent config
 preflight.py          G0: environment, model catalog, other orchestrators
 task.py init          create the manifest (or use plan.py plan --write)
 plan.py plan          validate units, build waves, estimate cost, warn on model fan-out
@@ -21,6 +22,19 @@ integrate.py          G3: premerge, rebase, range-diff, checks, merge, smoke
 git merge             the orchestrator performs the merge (never the tools)
 gate.py owner         G4: every unit terminal, spend and approvals complete
 ```
+
+## `session.py` - session model drift
+
+```text
+session.py show
+session.py check [--agent orchestrator]
+session.py set --model provider/model#variant
+```
+
+A session keeps the model and variant it started with. Editing an agent file does
+not retune an open session, so a stale session can run at a higher effort than the
+config says. `check` compares the current session with the agent frontmatter and
+exits 1 on a mismatch; `set` applies the configured model.
 
 ## `task.py` - manifest, reports
 
@@ -146,8 +160,8 @@ records the unit blocked. It never resolves a conflict.
 ## `pipeline.py` - deterministic loop
 
 ```text
-pipeline.py run-unit --task SLUG --unit U [--resume] [--cleanup] [--json]
-pipeline.py run-task --task SLUG [--max-concurrency N] [--resume] [--cleanup] [--json]
+pipeline.py run-unit --task SLUG --unit U [--resume] [--cleanup] [--summary|--json]
+pipeline.py run-task --task SLUG [--max-concurrency N] [--resume] [--cleanup] [--summary|--json]
 ```
 
 Drives real server sessions through `agentapi.py`: worktree, brief, worker,

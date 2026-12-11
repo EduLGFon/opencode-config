@@ -165,6 +165,24 @@ class PipelineTests(unittest.TestCase):
         tasklib.ROOT = self.old_root
         shutil.rmtree(self.root, ignore_errors=True)
 
+    def test_summary_is_compact(self) -> None:
+        result = {
+            "task": "demo",
+            "ok": True,
+            "merged": 1,
+            "target": "a" * 40,
+            "owner_ok": True,
+            "units": {
+                "u1": {"unit": "u1", "action": "merged", "merge_sha": "b" * 40},
+                "u2": {"unit": "u2", "action": "blocked", "error": "missing context"},
+            },
+        }
+        lines = pipeline.summary_lines(result)
+        self.assertEqual(lines[0], "demo: ok merged=1 target=" + "a" * 12)
+        self.assertIn("u1 merged merge=" + "b" * 12, lines)
+        self.assertIn("u2 blocked: missing context", lines)
+        self.assertNotIn("checks", "\n".join(lines))
+
     def make_manifest(self, *, units: dict | None = None) -> None:
         manifest = tasklib.new_manifest("demo", str(self.root / "repo"), "main", start_sha=SHA)
         if units is None:

@@ -22,6 +22,8 @@ investigation and units the pipeline stops on.
 - Reports stay in the session. The pipeline reads the last assistant text and
   extracts the final `json` block. It never asks a read-only reviewer to write a
   report file, and the orchestrator never re-emits the report.
+- `--summary` prints one line per unit. Use it instead of `--json`, which dumps
+  every check row and is for debugging only.
 
 ## Sessions
 
@@ -69,8 +71,8 @@ run-unit
 ## Commands
 
 ```text
-pipeline.py run-unit --task SLUG --unit U [--resume] [--cleanup] [--json]
-pipeline.py run-task --task SLUG [--max-concurrency N] [--resume] [--cleanup] [--json]
+pipeline.py run-unit --task SLUG --unit U [--resume] [--cleanup] [--summary|--json]
+pipeline.py run-task --task SLUG [--max-concurrency N] [--resume] [--cleanup] [--summary|--json]
 integrate.py --task SLUG --unit U [--dry-run] [--json]
 ```
 
