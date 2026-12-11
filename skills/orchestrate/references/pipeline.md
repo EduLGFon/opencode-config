@@ -99,10 +99,11 @@ A post-merge smoke failure is reverted immediately and the unit is marked
 
 ## Caps
 
-`run-unit` allows at most 3 review rounds, 2 worker resumes and 2 model switches.
-The first fix keeps the same model, the second raises the variant, the third
-switches family within the active policy. A tier 2/3 launch still requires a
-recorded owner approval; the pipeline never prompts for one.
+`run-unit` allows at most 3 review rounds and 2 worker resumes: 2 fixes.
+The first fix keeps the same model; the second raises the variant, or switches
+family when the variant is exhausted, within the active policy. A tier 2/3
+launch still requires a recorded owner approval; the pipeline never prompts for
+one.
 
 ## Safety rules
 

@@ -203,6 +203,8 @@ def unit_template(uid: str, objective: str, owned_paths: list[str], **fields) ->
         "model": None,
         "implementer_family": None,
         "session": None,
+        "reviewer_sessions": [],
+        "pipeline_sessions": [],
         "worker_sha": None,
         "reviewed_sha": None,
         "merge_sha": None,
@@ -642,6 +644,9 @@ def validate_manifest(manifest: dict) -> tuple[list[str], list[str]]:
             errors.append(f"{prefix}: invalid risk {unit.get('risk')!r}")
         if not isinstance(unit.get("owned_paths"), list) or not unit.get("owned_paths"):
             errors.append(f"{prefix}: owned_paths must be a non-empty list")
+        for key in ("reviewer_sessions", "pipeline_sessions"):
+            if unit.get(key) is not None and not isinstance(unit.get(key), list):
+                errors.append(f"{prefix}: {key} must be a list")
         for dep in unit.get("depends_on", []):
             if dep == uid:
                 errors.append(f"{prefix}: depends on itself")
@@ -760,7 +765,7 @@ def validate_report(report: dict) -> list[str]:
     if usage and not isinstance(usage, dict):
         errors.append("usage must be an object")
     elif isinstance(usage, dict):
-        for key in ("tokens_in", "tokens_out"):
+        for key in ("tokens_in", "tokens_out", "tokens_reasoning", "cache_read"):
             if not isinstance(usage.get(key, 0), int) or usage.get(key, 0) < 0:
                 errors.append(f"usage.{key} must be a non-negative integer")
     if role == "reviewer" and not report.get("family"):
@@ -799,6 +804,8 @@ def add_call(
     session: str | None = None,
     tokens_in: int = 0,
     tokens_out: int = 0,
+    tokens_reasoning: int = 0,
+    cache_read: int = 0,
     error: str | None = None,
 ) -> dict:
     if role not in ROLES:
@@ -819,6 +826,8 @@ def add_call(
         "outcome": outcome,
         "tokens_in": max(0, int(tokens_in)),
         "tokens_out": max(0, int(tokens_out)),
+        "tokens_reasoning": max(0, int(tokens_reasoning)),
+        "cache_read": max(0, int(cache_read)),
         "cost_usd": cost_usd(model, max(0, int(tokens_in)), max(0, int(tokens_out))),
         "error": error,
     }
@@ -863,6 +872,8 @@ def ingest_report(slug: str, report: dict, source: str | None = None) -> dict:
         session=report.get("session"),
         tokens_in=report.get("usage", {}).get("tokens_in", 0),
         tokens_out=report.get("usage", {}).get("tokens_out", 0),
+        tokens_reasoning=report.get("usage", {}).get("tokens_reasoning", 0),
+        cache_read=report.get("usage", {}).get("cache_read", 0),
         error=report.get("error"),
     )
 
@@ -945,31 +956,62 @@ def usage_summary(manifest: dict) -> dict:
     """Aggregate real token and cost usage from recorded calls."""
     units: dict[str, dict[str, dict]] = {}
     models: dict[str, dict] = {}
-    totals = {"calls": 0, "tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0}
+    totals = {
+        "calls": 0,
+        "tokens_in": 0,
+        "tokens_out": 0,
+        "tokens_reasoning": 0,
+        "cache_read": 0,
+        "cost_usd": 0.0,
+    }
     for call in manifest.get("calls", []):
         tokens_in = int(call.get("tokens_in") or 0)
         tokens_out = int(call.get("tokens_out") or 0)
+        reasoning = int(call.get("tokens_reasoning") or 0)
+        cache_read = int(call.get("cache_read") or 0)
         cost = float(call.get("cost_usd") or 0.0)
         totals["calls"] += 1
         totals["tokens_in"] += tokens_in
         totals["tokens_out"] += tokens_out
+        totals["tokens_reasoning"] += reasoning
+        totals["cache_read"] += cache_read
         totals["cost_usd"] += cost
         unit = call.get("unit") or "(task)"
         role = call.get("role") or "unknown"
         row = units.setdefault(unit, {}).setdefault(
-            role, {"calls": 0, "tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0}
+            role,
+            {
+                "calls": 0,
+                "tokens_in": 0,
+                "tokens_out": 0,
+                "tokens_reasoning": 0,
+                "cache_read": 0,
+                "cost_usd": 0.0,
+            },
         )
         row["calls"] += 1
         row["tokens_in"] += tokens_in
         row["tokens_out"] += tokens_out
+        row["tokens_reasoning"] += reasoning
+        row["cache_read"] += cache_read
         row["cost_usd"] += cost
         model = call.get("model") or "unknown"
         model_row = models.setdefault(
-            model, {"calls": 0, "tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0}
+            model,
+            {
+                "calls": 0,
+                "tokens_in": 0,
+                "tokens_out": 0,
+                "tokens_reasoning": 0,
+                "cache_read": 0,
+                "cost_usd": 0.0,
+            },
         )
         model_row["calls"] += 1
         model_row["tokens_in"] += tokens_in
         model_row["tokens_out"] += tokens_out
+        model_row["tokens_reasoning"] += reasoning
+        model_row["cache_read"] += cache_read
         model_row["cost_usd"] += cost
     totals["cost_usd"] = round(totals["cost_usd"], 6)
     for roles in units.values():
@@ -998,6 +1040,7 @@ def format_usage(data: dict) -> str:
     lines = [
         f"Task: {data.get('task')}  calls: {totals['calls']}  "
         f"tokens in/out: {totals['tokens_in']}/{totals['tokens_out']}  "
+        f"reasoning: {totals['tokens_reasoning']}  cache read: {totals['cache_read']}  "
         f"cost: {totals['cost_usd']:.4f}"
     ]
     for unit in data.get("units", []):
@@ -1005,6 +1048,7 @@ def format_usage(data: dict) -> str:
             lines.append(
                 f"{unit['unit']:<10} {role:<9} calls={row['calls']:<4} "
                 f"in={row['tokens_in']:<9} out={row['tokens_out']:<8} "
+                f"reason={row['tokens_reasoning']:<8} cache={row['cache_read']:<10} "
                 f"cost={row['cost_usd']:.4f}"
             )
     return "\n".join(lines)

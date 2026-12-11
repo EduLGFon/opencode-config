@@ -504,7 +504,7 @@ class TaskLibRateTest(unittest.TestCase):
         manifest["units"]["u1"] = tasklib.unit_template("u1", "x", ["src/a.ts"])
         tasklib.add_call(
             manifest, "u1", "worker", "opencode-go/deepseek-v4.1-flash#low", 2,
-            "DONE", tokens_in=1000, tokens_out=500,
+            "DONE", tokens_in=1000, tokens_out=500, tokens_reasoning=100, cache_read=200,
         )
         tasklib.add_call(
             manifest, "u1", "reviewer", "opencode/beam-contributor#low", 1,
@@ -514,6 +514,8 @@ class TaskLibRateTest(unittest.TestCase):
         self.assertEqual(data["totals"]["calls"], 2)
         self.assertEqual(data["totals"]["tokens_in"], 3000)
         self.assertEqual(data["totals"]["tokens_out"], 600)
+        self.assertEqual(data["totals"]["tokens_reasoning"], 100)
+        self.assertEqual(data["totals"]["cache_read"], 200)
         self.assertAlmostEqual(data["totals"]["cost_usd"], 0.00045, places=9)
         self.assertEqual(len(data["units"]), 1)
         self.assertIn("u1", tasklib.format_usage(data))

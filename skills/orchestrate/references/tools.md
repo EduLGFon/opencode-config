@@ -29,7 +29,8 @@ task.py init --task SLUG --repo PATH --ref REF [--policy default|tier2-only] [--
 task.py add-unit --task SLUG --id U --objective TEXT --owned PATH[,PATH] ...
 task.py set-unit --task SLUG --id U [--state STATE] [--worker-sha SHA] [--session SES] ...
 task.py target --task SLUG [--ref REF] [--start-sha SHA]
-task.py call --task SLUG --role ROLE --tier 0-3 --outcome OUTCOME ...
+task.py call --task SLUG --role ROLE --tier 0-3 --outcome OUTCOME \
+  [--tokens-in N] [--tokens-out N] [--tokens-reasoning N] [--cache-read N]
 task.py rate-limit --task SLUG --unit U --error TEXT [--model M] [--tier N] [--role R] [--session SES]
 task.py report --task SLUG --file REPORT.json
 task.py status --task SLUG [--json]
@@ -151,7 +152,8 @@ pipeline.py run-task --task SLUG [--max-concurrency N] [--json]
 
 Drives real server sessions through `agentapi.py`: worktree, brief, worker,
 report ingest, reviewer, failure forwarding, gates and merge. See
-`references/pipeline.md`.
+`references/pipeline.md`. Exit 0 when every unit is merged, passed or no-op;
+1 when a unit is blocked or failed; 2 on usage, manifest or lock errors.
 
 ## `agentapi.py` — server API client
 

@@ -88,7 +88,8 @@ call with model/tier/tokens/cost, and advances the unit:
 
 - worker DONE -> `review_ready`; BLOCKED -> `blocked`; NO-OP -> `noop`
 - `usage.tokens_in` / `tokens_out` come from the session, not the child's guess;
-  `task.py status` and the budget then reflect real spend.
+  the pipeline also records `tokens_reasoning` and `cache_read`. `task.py usage`
+  and the budget then reflect real spend.
 - explore DONE -> `review_ready` when it wrote files, otherwise `noop`; BLOCKED -> `blocked`
 - reviewer PASS -> `reviewing` until the required independent families have passed;
   then `passed` and `reviewed_sha` is pinned

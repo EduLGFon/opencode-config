@@ -4,9 +4,9 @@ An attempt ends when a worker returns, a reviewer returns FAIL, two risk
 reviewers disagree, a check fails twice, or the unit is declared stalled.
 Escalate one dimension at a time.
 
-`pipeline.py run-unit` applies the same caps automatically: 3 review rounds,
-2 worker resumes and 2 model switches. The first fix keeps the model, the second
-raises the variant, the third switches family within the policy. It stops on
+`pipeline.py run-unit` applies the same caps automatically: 3 review rounds and
+2 worker resumes. The first fix keeps the model; the second raises the variant or
+switches family when the variant is exhausted, within the policy. It stops on
 BLOCKED, NO-OP, a conflict, a failed gate, a rate limit, a missing report or an
 exhausted cap, and returns the trail to the orchestrator.
 

@@ -445,9 +445,15 @@ class Pipeline:
         report["unit"] = uid
         report["role"] = role
         report["session"] = session_id
+        if role == "worker" and tasklib.SHA_RE.match(str(report.get("sha") or "")):
+            code, full, _err = git(unit["worktree"], "rev-parse", str(report["sha"]))
+            if code == 0 and tasklib.SHA_RE.match(full):
+                report["sha"] = full
         report["usage"] = {
             "tokens_in": usage.get("tokens_in", 0),
             "tokens_out": usage.get("tokens_out", 0),
+            "tokens_reasoning": usage.get("reasoning", 0),
+            "cache_read": usage.get("cache_read", 0),
         }
         report["model"] = usage.get("model") or model
         report["tier"] = tier_for(report["model"])
@@ -575,9 +581,15 @@ class Pipeline:
         next_report["unit"] = uid
         next_report["role"] = "worker"
         next_report["session"] = session
+        if tasklib.SHA_RE.match(str(next_report.get("sha") or "")):
+            code, full, _err = git(unit["worktree"], "rev-parse", str(next_report["sha"]))
+            if code == 0 and tasklib.SHA_RE.match(full):
+                next_report["sha"] = full
         next_report["usage"] = {
             "tokens_in": usage.get("tokens_in", 0),
             "tokens_out": usage.get("tokens_out", 0),
+            "tokens_reasoning": usage.get("reasoning", 0),
+            "cache_read": usage.get("cache_read", 0),
         }
         next_report["model"] = usage.get("model") or target_model or model
         next_report["tier"] = tier_for(next_report["model"])
@@ -668,9 +680,15 @@ class Pipeline:
         report["unit"] = uid
         report["role"] = "worker"
         report["session"] = session
+        if tasklib.SHA_RE.match(str(report.get("sha") or "")):
+            code, full, _err = git(unit["worktree"], "rev-parse", str(report["sha"]))
+            if code == 0 and tasklib.SHA_RE.match(full):
+                report["sha"] = full
         report["usage"] = {
             "tokens_in": usage.get("tokens_in", 0),
             "tokens_out": usage.get("tokens_out", 0),
+            "tokens_reasoning": usage.get("reasoning", 0),
+            "cache_read": usage.get("cache_read", 0),
         }
         report["model"] = usage.get("model") or unit.get("model")
         report["tier"] = tier_for(report["model"])
@@ -697,6 +715,11 @@ class Pipeline:
                 return self.resume_active(uid)
             except (PipelineError, agentapi.ApiError, OSError, ValueError, KeyError) as error:
                 self.event(uid, "blocked", error=str(error))
+                self.store.update(
+                    lambda m: m["units"][uid].update(
+                        {"state": "blocked", "note": str(error)[:300]}
+                    )
+                )
                 return {"unit": uid, "action": "blocked", "error": str(error)}
         self.event(uid, "start", state=unit.get("state"))
         try:

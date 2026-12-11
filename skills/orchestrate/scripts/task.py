@@ -161,6 +161,8 @@ def cmd_call(args: argparse.Namespace) -> int:
         session=args.session,
         tokens_in=args.tokens_in,
         tokens_out=args.tokens_out,
+        tokens_reasoning=args.tokens_reasoning,
+        cache_read=args.cache_read,
         error=args.error,
     )
     tasklib.save(args.task, manifest)
@@ -359,6 +361,8 @@ def build_parser() -> argparse.ArgumentParser:
     call.add_argument("--session")
     call.add_argument("--tokens-in", type=int, default=0)
     call.add_argument("--tokens-out", type=int, default=0)
+    call.add_argument("--tokens-reasoning", type=int, default=0)
+    call.add_argument("--cache-read", type=int, default=0)
     call.add_argument("--error")
     call.set_defaults(func=cmd_call)
 
