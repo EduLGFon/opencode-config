@@ -194,8 +194,8 @@ class Integrator:
             return self.fail(f"target repo missing: {repo}")
         if not worktree.is_dir():
             return self.fail(f"unit worktree missing: {worktree}")
-        if not reviewed or not base:
-            return self.fail("unit has no reviewed_sha or base_sha")
+        if not tasklib.SHA_RE.match(reviewed) or not tasklib.SHA_RE.match(base):
+            return self.fail("unit reviewed_sha or base_sha is not a SHA")
 
         ok, checks, findings = self.premerge()
         if not ok:
