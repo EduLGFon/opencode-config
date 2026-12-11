@@ -95,7 +95,9 @@ The pipeline stops and reports instead of guessing on:
 - an active session from a previous run without `--resume`
 
 A post-merge smoke failure is reverted immediately and the unit is marked
-`blocked`.
+`blocked`. An unavailable model is recorded and the pipeline tries the next
+family within the active policy, for both workers and reviewers; it blocks only
+when no allowed family is left.
 
 ## Caps
 
