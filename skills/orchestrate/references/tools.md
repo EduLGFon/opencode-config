@@ -16,6 +16,7 @@ watch.py              every turn: stalls, rate limits, fan-out, budget
 supervise.py          live state: status, rate-limit probe, interrupt, job cancel
 gate.py unit          G2: SHA, scope, secrets, reviewer PASS, evidence
 gate.py premerge      G3 read-only: clean target, serial lock
+integrate.py          G3: premerge, rebase, range-diff, checks, merge, smoke
 git merge             the orchestrator performs the merge (never the tools)
 gate.py owner         G4: every unit terminal, spend and approvals complete
 ```
@@ -49,10 +50,12 @@ task.py path --task SLUG
 ## `watch.py` — T1 stall, rate-limit, fan-out and budget detector
 
 ```text
-watch.py --task SLUG [--json] [--at ISO8601] [--rate-window MIN] [--budget-warn 0.8]
+watch.py --task SLUG [--json] [--quiet] [--at ISO8601] [--rate-window MIN] [--budget-warn 0.8]
 ```
 
-Read-only. Run it at the start of every orchestrator turn.
+Read-only. Run it at the start of every orchestrator turn. `--quiet` prints one
+line when healthy and the full status only on attention; do not also run
+`task.py status`.
 
 | Exit | Meaning | Action |
 | --- | --- | --- |
@@ -120,6 +123,41 @@ by an active session) or `cancel-job`.
 `experimental.full_codemode: true` enables the native
 `tools.opencode.session.interrupt`, which stops a session, its background jobs
 and its subagents together (stronger than the API interrupt when subagents hang).
+
+## `integrate.py` — G3 one-shot merge
+
+```text
+integrate.py --task SLUG --unit U [--dry-run] [--json] [--check-timeout S]
+```
+
+Runs `gate.py premerge`, re-checks the clean target and reviewed SHA under the
+serial lock, rebases the unit branch, requires `range-diff` to show `=`, reruns
+the unit acceptance, merges with `--no-ff`, verifies the merge adds only the unit
+diff, records `merged` and runs the post-merge smoke. A conflict aborts the
+rebase and leaves the target untouched. A failed smoke reverts the merge and
+records the unit blocked. It never resolves a conflict.
+
+## `pipeline.py` — deterministic loop
+
+```text
+pipeline.py run-unit --task SLUG --unit U [--json] [--keep]
+pipeline.py run-task --task SLUG [--max-concurrency N] [--json]
+```
+
+Drives real server sessions through `agentapi.py`: worktree, brief, worker,
+report ingest, reviewer, failure forwarding, gates and merge. See
+`references/pipeline.md`.
+
+## `agentapi.py` — server API client
+
+```text
+POST /api/session                     create a root session (agent, model, location)
+POST /api/session/{id}/prompt         run or resume
+POST /api/experimental/session/{id}/wait   block until idle
+GET  /api/session/{id}                real tokens and cost
+POST /api/session/{id}/model          escalate variant or family
+POST /api/session/{id}/interrupt      stop a stuck session
+```
 
 ## `preflight.py` — G0
 

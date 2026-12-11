@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Thin client for the local OpenCode server API.
+
+The pipeline uses real server sessions, not the `subagent` tool. This module is
+the only place that knows the HTTP shapes, so tests can substitute a fake client.
+Standard library only; auth and service discovery come from `opencode api`.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+
+DEFAULT_TIMEOUT = 30
+
+
+class ApiError(RuntimeError):
+    """The local server request failed or returned invalid JSON."""
+
+
+def parse_model(value: str) -> dict:
+    """Parse provider/model#variant into the API Model.Ref shape."""
+    base, _, variant = value.partition("#")
+    provider, slash, name = base.partition("/")
+    if not slash:
+        provider, name = "opencode", base
+    model = {"id": name, "providerID": provider}
+    if variant and variant != "none":
+        model["variant"] = variant
+    return model
+
+
+def format_model(value: dict | None) -> str | None:
+    """Render an API Model.Ref as provider/model#variant."""
+    if not isinstance(value, dict) or not value.get("id"):
+        return None
+    provider = value.get("providerID") or "opencode"
+    variant = value.get("variant")
+    suffix = f"#{variant}" if variant else ""
+    return f"{provider}/{value['id']}{suffix}"
+
+
+class AgentApi:
+    """Drive sessions through `opencode api`."""
+
+    def __init__(self, timeout: int = DEFAULT_TIMEOUT) -> None:
+        self.timeout = timeout
+
+    def call(
+        self,
+        method: str,
+        path: str,
+        params: dict[str, Any] | None = None,
+        data: Any = None,
+        timeout: int | None = ...,
+    ) -> Any:
+        cmd = ["opencode", "api", method, path]
+        for key, value in (params or {}).items():
+            cmd += ["--param", f"{key}={value}"]
+        if data is not None:
+            cmd += ["--data", json.dumps(data)]
+        limit = self.timeout if timeout is ... else timeout
+        try:
+            proc = subprocess.run(
+                cmd, text=True, capture_output=True, timeout=limit, check=False
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise ApiError(f"opencode api {method} {path} failed: {error}") from error
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout).strip().splitlines()
+            message = detail[-1] if detail else str(proc.returncode)
+            raise ApiError(f"opencode api {method} {path} failed: {message}")
+        raw = proc.stdout.strip()
+        if not raw:
+            return None
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError as error:
+            raise ApiError(f"opencode api {method} {path} returned invalid JSON") from error
+        if isinstance(payload, dict) and set(payload) == {"data"}:
+            return payload["data"]
+        return payload
+
+    def create_session(
+        self,
+        *,
+        agent: str,
+        model: str,
+        directory: str | Path,
+        title: str,
+        parent: str | None = None,
+        permissions: list[dict] | None = None,
+    ) -> dict:
+        body: dict[str, Any] = {
+            "agent": agent,
+            "model": parse_model(model),
+            "title": title,
+            "location": {"directory": str(Path(directory).expanduser().resolve())},
+        }
+        if parent:
+            body["parentID"] = parent
+        if permissions is not None:
+            body["permissions"] = permissions
+        session = self.call("post", "/api/session", data=body)
+        if not isinstance(session, dict) or not session.get("id"):
+            raise ApiError("session create returned no id")
+        return session
+
+    def prompt(self, session: str, text: str) -> Any:
+        return self.call(
+            "post", f"/api/session/{session}/prompt", data={"text": text}
+        )
+
+    def wait(self, session: str) -> None:
+        """Block until the session is idle; no polling."""
+        self.call(
+            "post",
+            f"/api/experimental/session/{session}/wait",
+            timeout=None,
+        )
+
+    def session(self, session: str) -> dict:
+        info = self.call("get", f"/api/session/{session}")
+        if not isinstance(info, dict):
+            raise ApiError(f"session {session} returned no info")
+        return info
+
+    def messages(self, session: str) -> list[dict]:
+        data = self.call("get", f"/api/session/{session}/message")
+        return data if isinstance(data, list) else []
+
+    def last_assistant_text(self, session: str) -> str:
+        for message in reversed(self.messages(session)):
+            if message.get("type") != "assistant":
+                continue
+            parts = message.get("content") or []
+            text = "\n".join(
+                part.get("text", "")
+                for part in parts
+                if isinstance(part, dict) and part.get("type") == "text"
+            ).strip()
+            if text:
+                return text
+        return ""
+
+    def usage(self, session: str) -> dict:
+        info = self.session(session)
+        tokens = info.get("tokens") or {}
+        cache = tokens.get("cache") or {}
+        return {
+            "tokens_in": int(tokens.get("input") or 0),
+            "tokens_out": int(tokens.get("output") or 0),
+            "reasoning": int(tokens.get("reasoning") or 0),
+            "cache_read": int(cache.get("read") or 0),
+            "cache_write": int(cache.get("write") or 0),
+            "cost_usd": float(info.get("cost") or 0.0),
+            "model": format_model(info.get("model")),
+        }
+
+    def switch_model(self, session: str, model: str) -> Any:
+        return self.call(
+            "post",
+            f"/api/session/{session}/model",
+            data={"model": parse_model(model)},
+        )
+
+    def interrupt(self, session: str) -> Any:
+        return self.call("post", f"/api/session/{session}/interrupt")
