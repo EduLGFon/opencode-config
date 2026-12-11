@@ -19,6 +19,9 @@ investigation and units the pipeline stops on.
   child finishing does not wake the parent.
 - `GET /api/session/{id}` supplies real token and cost numbers, so the ledger is
   no longer all zeros.
+- Reports stay in the session. The pipeline reads the last assistant text and
+  extracts the final `json` block. It never asks a read-only reviewer to write a
+  report file, and the orchestrator never re-emits the report.
 
 ## Sessions
 
@@ -66,8 +69,8 @@ run-unit
 ## Commands
 
 ```text
-pipeline.py run-unit --task SLUG --unit U [--resume] [--json]
-pipeline.py run-task --task SLUG [--max-concurrency N] [--resume] [--json]
+pipeline.py run-unit --task SLUG --unit U [--resume] [--cleanup] [--json]
+pipeline.py run-task --task SLUG [--max-concurrency N] [--resume] [--cleanup] [--json]
 integrate.py --task SLUG --unit U [--dry-run] [--json]
 ```
 
@@ -118,8 +121,10 @@ one.
   out on the configured ref.
 - Commits use the global git identity. The pipeline never sets a per-repo
   identity or author override.
-- Blocked worktrees are kept for the report. Worktree removal still needs owner
-  approval; the pipeline does not trash them automatically.
+- Blocked worktrees are kept for the report. A merged worktree is moved to
+  `<task>/trash/` only with `--cleanup` and a recorded
+  `task.py approve --scope "worktree cleanup"`. Without the approval the
+  pipeline records `cleanup_skipped` and leaves the worktree in place.
 
 ## Rollout
 
@@ -131,8 +136,9 @@ one.
 
 ## Limitations
 
-- `POST /experimental/session/{id}/wait` is experimental. If it disappears, fall
-  back to the event stream; do not add a sleep/poll loop.
+- `POST /experimental/session/{id}/wait` is experimental. `agentapi.py` checks
+  the session still exists and falls back to the `session.idle` event stream when
+  the endpoint fails. No sleep or poll loop is used.
 - Root sessions do not appear as `subagent` tool calls. Supervision uses the
   manifest session lists instead.
 - A killed pipeline can leave a session running. Inspect with

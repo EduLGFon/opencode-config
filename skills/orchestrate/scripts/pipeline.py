@@ -18,6 +18,7 @@ import fcntl
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -204,12 +205,24 @@ def choose_implementer(manifest: dict, unit: dict) -> str | None:
     return candidates[0]["model"] if candidates else None
 
 
+def unavailable_families(manifest: dict) -> list[str]:
+    """Families whose model the provider rejected as unavailable in this task."""
+    families: list[str] = []
+    for call in manifest.get("calls", []):
+        if "unavailable" not in str(call.get("error") or "").lower():
+            continue
+        family = tasklib.model_family(call.get("model"))
+        if family and family not in families:
+            families.append(family)
+    return families
+
+
 def choose_reviewer(manifest: dict, unit: dict, exclude: list[str]) -> dict | None:
     family = unit.get("implementer_family") or tasklib.model_family(unit.get("model"))
     candidates = tasklib.reviewer_candidates(
         family,
         (manifest.get("policy") or {}).get("name", "default"),
-        exclude_families=exclude,
+        exclude_families=list(dict.fromkeys(exclude + unavailable_families(manifest))),
     )
     for candidate in candidates:
         if candidate["model"] != unit.get("model"):
@@ -311,6 +324,7 @@ class Pipeline:
         owner_gate=None,
         max_rounds: int = 3,
         lock: bool = True,
+        cleanup: bool = False,
     ) -> None:
         self.task = task
         self.api = api or agentapi.AgentApi()
@@ -322,6 +336,7 @@ class Pipeline:
         self.owner_gate = owner_gate or default_owner_gate
         self.max_rounds = max_rounds
         self.lock = lock
+        self.cleanup = cleanup
         self._lock_handle = None
         self.state_lock = threading.Lock()
         self.integration_lock = threading.Lock()
@@ -520,7 +535,9 @@ class Pipeline:
                     for item in tasklib.reviewer_candidates(
                         None,
                         (manifest.get("policy") or {}).get("name", "default"),
-                        exclude_families=tried_families,
+                        exclude_families=list(
+                            dict.fromkeys(tried_families + unavailable_families(manifest))
+                        ),
                     )
                     if item["base"] not in tried_bases
                 ]
@@ -658,6 +675,37 @@ class Pipeline:
 
     # ------------------------------------------------------------------ integration
 
+    def cleanup_worktree(self, uid: str) -> dict:
+        """Move a merged worktree to trash, only with a recorded owner approval."""
+        manifest = self.store.load()
+        unit = manifest["units"][uid]
+        approvals = " ".join(
+            str(item.get("scope", "")).lower() for item in manifest.get("approvals", [])
+        )
+        if "worktree cleanup" not in approvals:
+            self.event(uid, "cleanup_skipped", error="no 'worktree cleanup' approval")
+            return {"cleaned": False, "reason": "approval missing"}
+        worktree = Path(str(unit.get("worktree") or ""))
+        if not worktree.is_dir():
+            return {"cleaned": False, "reason": "worktree missing"}
+        trash = tasklib.task_dir(self.task) / "trash"
+        trash.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        destination = trash / f"{uid}-{stamp}"
+        try:
+            shutil.move(str(worktree), str(destination))
+        except OSError as error:
+            self.event(uid, "cleanup_failed", error=str(error))
+            return {"cleaned": False, "reason": str(error)}
+        repo = (manifest.get("target") or {}).get("repo")
+        if repo and Path(str(repo)).is_dir():
+            git(repo, "worktree", "prune")
+        self.store.update(
+            lambda m: m["units"][uid].update({"worktree_trashed": str(destination)})
+        )
+        self.event(uid, "cleanup", path=str(destination))
+        return {"cleaned": True, "trashed_to": str(destination)}
+
     def integrate(self, uid: str) -> dict:
         with self.integration_lock:
             integ = self.integrator_factory(self.task, uid, self.store)
@@ -673,6 +721,8 @@ class Pipeline:
             raise PipelineError(str(result.get("error") or "integration failed"))
         if result.get("merged"):
             self.event(uid, "merged", merge_sha=result.get("merge_sha"))
+            if self.cleanup:
+                result["cleanup"] = self.cleanup_worktree(uid)
             return {"action": "merged", **result}
         self.event(uid, "passed")
         return {"action": "passed", **result}
@@ -770,7 +820,10 @@ class Pipeline:
             return {"unit": uid, "action": "failed", "error": "unknown unit"}
         if unit.get("state") in TERMINAL_STATES:
             self.event(uid, unit["state"])
-            return {"unit": uid, "action": unit["state"]}
+            result = {"unit": uid, "action": unit["state"]}
+            if self.cleanup and unit.get("state") == "merged":
+                result["cleanup"] = self.cleanup_worktree(uid)
+            return result
         if unit.get("state") in ACTIVE_STATES:
             if not resume:
                 return {
@@ -921,18 +974,20 @@ def build_parser() -> argparse.ArgumentParser:
     unit.add_argument("--task", required=True)
     unit.add_argument("--unit", required=True)
     unit.add_argument("--resume", action="store_true")
+    unit.add_argument("--cleanup", action="store_true", help="trash the worktree after merge when approved")
     unit.add_argument("--json", action="store_true")
     task = sub.add_parser("run-task", help="drive every ready unit in waves")
     task.add_argument("--task", required=True)
     task.add_argument("--max-concurrency", type=int, default=4)
     task.add_argument("--resume", action="store_true")
+    task.add_argument("--cleanup", action="store_true", help="trash merged worktrees when approved")
     task.add_argument("--json", action="store_true")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    pipeline = Pipeline(args.task)
+    pipeline = Pipeline(args.task, cleanup=getattr(args, "cleanup", False))
     try:
         if args.command == "run-unit":
             pipeline.acquire()

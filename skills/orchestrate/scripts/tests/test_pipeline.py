@@ -459,6 +459,44 @@ class PipelineTests(unittest.TestCase):
         manifest = tasklib.load("demo")
         self.assertEqual(manifest["units"]["u1"]["worker_sha"], SHA)
 
+    def test_cleanup_requires_approval_then_moves_worktree(self) -> None:
+        self.make_manifest()
+        worktree = self.root / "wt" / "u1"
+        worktree.mkdir(parents=True)
+        manifest = tasklib.load("demo")
+        manifest["units"]["u1"]["state"] = "merged"
+        manifest["units"]["u1"]["worktree"] = str(worktree)
+        manifest["approvals"] = [{"scope": "worktree cleanup", "at": tasklib.now()}]
+        tasklib.save("demo", manifest)
+        instance = pipeline.Pipeline("demo", lock=False, cleanup=True)
+        result = instance.cleanup_worktree("u1")
+        self.assertTrue(result["cleaned"], result)
+        self.assertFalse(worktree.exists())
+        self.assertTrue(Path(result["trashed_to"]).is_dir())
+        self.assertEqual(tasklib.load("demo")["units"]["u1"]["worktree_trashed"], result["trashed_to"])
+
+    def test_cleanup_skips_without_approval(self) -> None:
+        self.make_manifest()
+        worktree = self.root / "wt" / "u1"
+        worktree.mkdir(parents=True)
+        manifest = tasklib.load("demo")
+        manifest["units"]["u1"]["state"] = "merged"
+        manifest["units"]["u1"]["worktree"] = str(worktree)
+        tasklib.save("demo", manifest)
+        result = pipeline.Pipeline("demo", lock=False, cleanup=True).cleanup_worktree("u1")
+        self.assertFalse(result["cleaned"])
+        self.assertTrue(worktree.exists())
+
+    def test_unavailable_families_are_remembered(self) -> None:
+        manifest = tasklib.new_manifest("demo", str(self.root / "repo"), "main", start_sha=SHA)
+        manifest["calls"] = [
+            {
+                "model": "opencode/tidepool-alpha-free#low",
+                "error": "tidepool-alpha-free unavailable: Model is unavailable.",
+            }
+        ]
+        self.assertEqual(pipeline.unavailable_families(manifest), ["tidepool"])
+
     def test_budget_and_paid_caps_stop_launches(self) -> None:
         manifest = tasklib.new_manifest("demo", str(self.root / "repo"), "main", start_sha=SHA)
         manifest["budget"] = {"limit_usd": 1.0, "spent_usd": 1.0}

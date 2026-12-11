@@ -146,8 +146,8 @@ records the unit blocked. It never resolves a conflict.
 ## `pipeline.py` — deterministic loop
 
 ```text
-pipeline.py run-unit --task SLUG --unit U [--json] [--keep]
-pipeline.py run-task --task SLUG [--max-concurrency N] [--json]
+pipeline.py run-unit --task SLUG --unit U [--resume] [--cleanup] [--json]
+pipeline.py run-task --task SLUG [--max-concurrency N] [--resume] [--cleanup] [--json]
 ```
 
 Drives real server sessions through `agentapi.py`: worktree, brief, worker,
@@ -160,7 +160,7 @@ report ingest, reviewer, failure forwarding, gates and merge. See
 ```text
 POST /api/session                     create a root session (agent, model, location)
 POST /api/session/{id}/prompt         run or resume
-POST /api/experimental/session/{id}/wait   block until idle
+POST /api/experimental/session/{id}/wait   block until idle (session.idle event fallback)
 GET  /api/session/{id}                real tokens and cost
 POST /api/session/{id}/model          escalate variant or family
 POST /api/session/{id}/interrupt      stop a stuck session

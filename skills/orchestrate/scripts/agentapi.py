@@ -114,13 +114,76 @@ class AgentApi:
             "post", f"/api/session/{session}/prompt", data={"text": text}
         )
 
+    def wait_event(self, session: str) -> None:
+        """Fallback wait on the session.idle event stream."""
+        cmd = [
+            "opencode",
+            "api",
+            "get",
+            "/api/event",
+            "--param",
+            "types=session.idle",
+        ]
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                bufsize=1,
+            )
+        except OSError as error:
+            raise ApiError(f"cannot open event stream: {error}") from error
+        try:
+            active = self.call("get", "/api/session/active")
+            if not isinstance(active, dict) or session not in active:
+                return
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                line = line.strip()
+                if not line.startswith("data: "):
+                    continue
+                try:
+                    payload = json.loads(line[6:])
+                except json.JSONDecodeError:
+                    continue
+                if (
+                    payload.get("type") == "session.idle"
+                    and (payload.get("data") or {}).get("sessionID") == session
+                ):
+                    return
+            raise ApiError("event stream ended before the session went idle")
+        finally:
+            if proc.stdout is not None:
+                proc.stdout.close()
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
     def wait(self, session: str) -> None:
         """Block until the session is idle; no polling."""
-        self.call(
-            "post",
-            f"/api/experimental/session/{session}/wait",
-            timeout=None,
-        )
+        try:
+            self.call(
+                "post",
+                f"/api/experimental/session/{session}/wait",
+                timeout=None,
+            )
+            return
+        except ApiError as error:
+            # The wait endpoint is experimental. Confirm the session exists, then
+            # fall back to the session.idle event stream.
+            try:
+                self.session(session)
+            except ApiError:
+                raise error
+            try:
+                self.wait_event(session)
+            except (ApiError, OSError) as fallback:
+                raise ApiError(
+                    f"wait failed ({error}); event fallback failed ({fallback})"
+                ) from fallback
 
     def session(self, session: str) -> dict:
         info = self.call("get", f"/api/session/{session}")

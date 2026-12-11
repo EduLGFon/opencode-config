@@ -133,6 +133,17 @@ class CliWiringTests(unittest.TestCase):
             agentapi.AgentApi(timeout=5).call("get", "/api/session/x")
         self.assertIn("boom", str(caught.exception))
 
+    def test_wait_falls_back_to_session_idle_event(self) -> None:
+        body = """case "$*" in
+  *"/api/experimental/session/"*"/wait"*) echo "wait missing" >&2; exit 4 ;;
+  *"/api/session/active"*) echo '{"data":{"ses_x":{}}}' ;;
+  *"/api/event"*) printf 'data: {"type":"session.idle","data":{"sessionID":"ses_x"}}\n' ;;
+  *"/api/session/ses_x"*) echo '{"data":{"id":"ses_x"}}' ;;
+  *) echo '{}' ;;
+esac"""
+        self.fake(body)
+        agentapi.AgentApi(timeout=5).wait("ses_x")
+
     def test_create_session_sends_model_and_location(self) -> None:
         capture = self.bin / "args.json"
         self.fake(f'printf \'%s\' "$@" > {capture}; echo \'{{"data":{{"id":"ses_new"}}}}\'')

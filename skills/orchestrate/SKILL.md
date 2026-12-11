@@ -229,111 +229,64 @@ Rules:
 
 Detailed G2 procedure: `references/verification.md`.
 
-0. Run `gate.py unit --task <slug> --unit <unit>`. It mechanically performs checks
-   1-5 below and fails closed; the manual description is the contract it enforces.
-   A green manual review without a green `gate.py unit` is not G2.
-1. Require DONE, not BLOCKED or NO-OP, with files, commands, exit codes, HEAD SHA
-   and a clean status. A report is a claim, not evidence. An empty diff is a NO-OP:
-   confirm the objective is already satisfied, report it and discard; never merge
-   an empty commit.
-2. Require `git status --porcelain` to be empty and `HEAD` to equal the reported
-   and reviewed SHA. A post-review commit makes the review stale.
-3. Require `git diff --name-only <base>..<reviewed SHA>` to be within owned paths.
-   If ownership changed, re-run this gate with the new scope.
-4. Fail immediately on secret-looking paths (`.env*`, `*.pem`, `*.key`, `id_rsa*`,
-   `id_ed25519*`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `.npmrc`, `.pypirc`,
-   `credentials.*`, `service-account*.json`). Allow `.env.example`, `.env.sample`
-   and `.env.template`, but still scan their added lines. Scan only non-secret added
-   lines; redact output. Never open secrets.
-5. Reviewer: read-only, explicit different family. Normal-risk units get a
-   diff-only review: changed tests and their nearest dependants plus a scoped
-   format/lint check, no full-repo read and no full suite by default. Security,
+0. Run `gate.py unit --task <slug> --unit <unit>`. It performs the checks below
+   mechanically and fails closed. A green manual review without it is not G2.
+1. Require DONE, not BLOCKED or NO-OP. A report is a claim, not evidence. An empty
+   diff is a NO-OP: confirm, report, discard; never merge an empty commit.
+2. Require a clean tree, HEAD equal to the reported and reviewed SHA, and every
+   changed path inside owned paths. A post-review commit makes the review stale.
+3. Fail on secret-looking paths; allow templates but scan their added lines.
+   Never open secrets and redact sensitive output.
+4. Reviewer: read-only, explicit different family. Normal risk is diff-only
+   (changed tests, nearest dependants, scoped format/lint). Security,
    persistent-data and public-api units get the full build/format/lint/test suite.
-   Evidence with commands and exit codes. PASS means no blocker and no major. A
-   behavior change without a test or explicit manual acceptance evidence is a major
-   finding. Rerun a failing check once for flakes; fail if it repeats. Out-of-scope
-   issues are follow-ups.
-6. G2 is mandatory. A failing check or major finding is a failed attempt: escalate,
-   never merge.
-7. On reviewer FAIL, resume the same worker session with the findings and failing
-   commands; do not launch a fresh worker. Purely mechanical findings (format,
-   lint, rename) may go to `utility` with a narrow brief. The reviewer stays
-   read-only and never commits. Re-review the new SHA with a fresh independent
-   reviewer.
+   PASS means no blocker or major. A behavior change without a test or explicit
+   manual evidence is major. Rerun a failing check once; fail if it repeats.
+   Out-of-scope issues are follow-ups.
+5. On FAIL, resume the same worker with findings and failing commands; use
+   `utility` only for mechanical fixes. Re-review the new SHA with a fresh
+   independent reviewer. Never merge a failed attempt.
 
 ## 6. Escalate
 
 Full matrix, stall bounds, caps and task budget: `references/escalation.md`.
 
-- Change one thing per attempt: variant or model, never both.
-- Caps: 2 resumes and 2 model switches per unit; 8 concurrent subagent sessions;
-  stop at 3 units blocked for one cause or the paid budget in `references/escalation.md`.
-- BLOCKED: missing context → resume with facts; environment issue → fix access, do
-  not bump the model. Ambiguity or design conflict → ask the owner with the
-  `question` tool. Post-merge failure → revert the unit's merge.
-- An emergent dependency, ownership change or contract change: stop the affected
-  unit, update `depends-on` or ownership, re-check overlap, and re-plan before it
-  continues.
-- A missing or unavailable model: refresh `references/models.md`, use a twin or the
-  next free tier within the active model policy, and update the reference. Never
-  retry a dead ID and never move to a paid tier without a recorded owner approval.
-- Run `watch.py --task <slug> --quiet` once at the start of every turn. Do not
-  also run `task.py status`; the quiet check prints one line when healthy and the
-  full status only on attention. Exit 1 means an overdue
-  unit, a rate limit, model fan-out or the budget warning threshold: inspect,
-  run `supervise.py probe --task <slug> [--record]`, then resume with findings or
-  switch model within the policy (a paid tier only with a recorded owner
-  approval). A rate-limited model is on cooldown for 10 minutes: do not launch it
-  until the cooldown printed by `watch.py` expires. Exit 2 means a stalled unit or
-  an exceeded budget: stop the unit's child first
-  (`supervise.py interrupt --task <slug> --unit <id> --reason "..."`), mark the
-  unit blocked and stop spending. The detector never changes state and never
-  stops a child; the orchestrator decides and `supervise.py` acts.
-- Check live state with `supervise.py status --task <slug>` (per-job age) and rate
-  limits with `supervise.py probe --task <slug> --record` before declaring a stall.
-  Add `supervise.py orphans --task <slug>`: a shell whose session is idle is an
-  orphan, a shell running past `--min-age` in a still-active session is a suspect,
-  and the tool part's `running` status is not evidence of work.
-  `supervise.py interrupt` cascade-cancels the target's shells; use the native
-  `tools.opencode.session.interrupt` when `full_codemode` is on to also stop
-  subagents in one call. Keep the
-  stalled worktree and branch, mark them blocked, and never remove, rebase or
-  merge them while the child may still be running. Start a fresh worktree for the
-  retry; the old session stays interruptible by ID.
+- Change one thing per attempt: variant or model, never both. Caps: 2 resumes and
+  2 model switches per unit, 8 concurrent sessions, 3 units blocked for one cause.
+- BLOCKED: missing context -> resume with facts; environment -> fix access, do not
+  bump the model; ambiguity or design conflict -> ask the owner; post-merge
+  failure -> revert the merge.
+- Dependency, ownership or contract change: stop the unit, update the ledger,
+  re-check overlap and re-plan. Never race writers.
+- Missing or unavailable model: use a twin or the next allowed family, update
+  `references/models.md` when the catalog drifted, and never jump to a paid tier
+  without a recorded approval.
+- Run `watch.py --task <slug> --quiet` once per turn. Exit 1: probe live state and
+  switch or stagger within policy. Exit 2: interrupt the child, block the unit,
+  stop spending. A rate-limited model cools down for 10 minutes.
+- Before a stall, check `supervise.py status` and `probe --record`; use
+  `supervise.py orphans` for idle-session shells. Interrupt cascade-cancels the
+  target's shells. Keep stalled worktrees and branches; retry in a fresh worktree.
 
 ## 7. Integrate
 
 Detailed G3/G4 procedure: `references/integration.md`.
 
 1. Auto-merge each unit as soon as G2 passes. Never wait for unrelated units and
-   never ask the owner before a normal merge.
-2. Integrate serially, one unit at a time. Prefer
-   `integrate.py --task <slug> --unit <unit>`, which runs the premerge gate,
-   re-checks shared state, rebases, compares range-diff, reruns checks, merges and
-   runs the post-merge smoke. The manual sequence is the contract it enforces:
-   `gate.py premerge --task <slug> --unit <unit>` → re-check shared state → rebase
-   → rerun checks → merge → smoke. The premerge gate checks the clean target,
-   reviewed SHA and serial lock; it never merges. Use a clean target or a dedicated
-   integration worktree.
-3. Rebase the unit's unshared branch as needed; never rewrite the target's history.
-   Prefer the exact reviewed SHA. If a rebase changes the SHA, rerun checks and
-   compare the patches with
-   `git range-diff <old-base>..<reviewed> <new-base>..<rebased>`. The unit commit
-   must show `=`; any `!`, `-` or `+` means re-review. When every commit shows `=`,
-   skip the re-review: rerun checks, record that the review carries over, and merge.
-4. Verify the reviewed SHA is an ancestor of the merge
-   (`git merge-base --is-ancestor <reviewed> <merge>`) and that the merge adds only
-   the unit's diff. Conflicts go to the unit's worker session; the orchestrator may
-   abort a rebase but never resolves code conflicts.
-5. Record the merge:
-   `task.py set-unit --task <slug> --id <unit> --state merged --merge-sha <sha>`.
-   `integrate.py` records it for you.
-   Post-merge checks run through a reviewer or a utility doing read-only checks. If
-   they fail, revert the unit's merge with a new commit immediately so the target
-   stays green, then report.
-6. After merge, move the worktree directory to trash (never delete it), retain or
-   move the merged unit branch to trash if the repo allows it, and run `git worktree prune`.
-   Keep blocked worktrees until the report; moving to trash requires owner approval.
+   never ask before a normal merge.
+2. Integrate serially. Prefer `integrate.py --task <slug> --unit <unit>`: premerge
+   gate, clean-target re-check, rebase, range-diff, post-rebase checks,
+   `merge --no-ff`, unit-only diff verification and post-merge smoke. It never
+   resolves a conflict. The manual sequence is the contract it enforces.
+3. Rebase only the unit's unshared branch. If the SHA changes, require
+   `range-diff` to show `=`; any `!`, `-` or `+` needs a fresh review. Never
+   rewrite the target's history. Conflicts go to the worker.
+4. Verify the reviewed tip is an ancestor of the merge and that the merge adds
+   only the unit diff. On a failed post-merge check, revert with a new commit and
+   report.
+5. After merge, keep blocked worktrees. With a recorded
+   `task.py approve --scope "worktree cleanup"`, `pipeline.py --cleanup` moves
+   merged worktrees to `<task>/trash/` and runs `git worktree prune`.
 
 ## 8. Report
 
