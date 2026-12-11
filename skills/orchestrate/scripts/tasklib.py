@@ -1225,7 +1225,7 @@ def render_markdown(manifest: dict) -> str:
         for approval in manifest["approvals"]:
             lines.append(
                 f"- {approval.get('at')}: {approval.get('scope')} "
-                f"{('— ' + approval['note']) if approval.get('note') else ''}"
+                f"{('- ' + approval['note']) if approval.get('note') else ''}"
             )
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"

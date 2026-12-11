@@ -22,7 +22,7 @@ git merge             the orchestrator performs the merge (never the tools)
 gate.py owner         G4: every unit terminal, spend and approvals complete
 ```
 
-## `task.py` — manifest, reports
+## `task.py` - manifest, reports
 
 ```text
 task.py init --task SLUG --repo PATH --ref REF [--policy default|tier2-only] [--budget USD]
@@ -53,7 +53,7 @@ task.py path --task SLUG
 - `check` validates the manifest before G2/G4.
 - Manifest schema and states: `references/manifest.md`.
 
-## `watch.py` — T1 stall, rate-limit, fan-out and budget detector
+## `watch.py` - T1 stall, rate-limit, fan-out and budget detector
 
 ```text
 watch.py --task SLUG [--json] [--quiet] [--at ISO8601] [--rate-window MIN] [--budget-warn 0.8]
@@ -76,7 +76,7 @@ the task policy: `default` uses the free twin and then asks the owner before any
 paid tier (never auto-suggests tier 2/3); `tier2-only` stays in the tier-2 pool
 and never falls back to free.
 
-## `supervise.py` — live supervision (status, probe, interrupt, job cancel)
+## `supervise.py` - live supervision (status, probe, interrupt, job cancel)
 
 ```text
 supervise.py status --task SLUG [--unit U] [--json]
@@ -130,7 +130,7 @@ by an active session) or `cancel-job`.
 `tools.opencode.session.interrupt`, which stops a session, its background jobs
 and its subagents together (stronger than the API interrupt when subagents hang).
 
-## `integrate.py` — G3 one-shot merge
+## `integrate.py` - G3 one-shot merge
 
 ```text
 integrate.py --task SLUG --unit U [--dry-run] [--json] [--check-timeout S]
@@ -143,7 +143,7 @@ diff, records `merged` and runs the post-merge smoke. A conflict aborts the
 rebase and leaves the target untouched. A failed smoke reverts the merge and
 records the unit blocked. It never resolves a conflict.
 
-## `pipeline.py` — deterministic loop
+## `pipeline.py` - deterministic loop
 
 ```text
 pipeline.py run-unit --task SLUG --unit U [--resume] [--cleanup] [--json]
@@ -155,7 +155,7 @@ report ingest, reviewer, failure forwarding, gates and merge. See
 `references/pipeline.md`. Exit 0 when every unit is merged, passed or no-op;
 1 when a unit is blocked or failed; 2 on usage, manifest or lock errors.
 
-## `agentapi.py` — server API client
+## `agentapi.py` - server API client
 
 ```text
 POST /api/session                     create a root session (agent, model, location)
@@ -166,7 +166,7 @@ POST /api/session/{id}/model          escalate variant or family
 POST /api/session/{id}/interrupt      stop a stuck session
 ```
 
-## `preflight.py` — G0
+## `preflight.py` - G0
 
 ```text
 preflight.py [--repo PATH] [--task SLUG] [--json] [--strict]
@@ -178,7 +178,7 @@ active manifests. It fails on owned-path overlap with another task and warns abo
 other active orchestrators. A non-git repo is a warning unless `--strict`, which
 turns it into a failure and requires the owner decision.
 
-## `gate.py` — G2 / G3 read-only / G4
+## `gate.py` - G2 / G3 read-only / G4
 
 ```text
 gate.py unit --task SLUG --unit UID [--json]
@@ -199,7 +199,7 @@ a clean target host and takes a non-blocking serial lock; it never merges.
 The merge itself is always an explicit orchestrator git operation, followed by the
 smoke test. A failed post-merge check reverts the merge with a new commit.
 
-## `plan.py` and `brief.py` — T4
+## `plan.py` and `brief.py` - T4
 
 ```text
 plan.py plan SPEC.json [--json] [--write] [--force] [--max-concurrency 8] [--context PATH]
@@ -216,7 +216,7 @@ context packet path, so one explore pass covers the whole task. `brief` renders 
 self-contained brief with the `pwd` assertion, owned paths, constraints, acceptance
 and the structured report contract.
 
-## `validate-models.py` — catalog check
+## `validate-models.py` - catalog check
 
 ```text
 python3 scripts/validate-models.py [--strict]

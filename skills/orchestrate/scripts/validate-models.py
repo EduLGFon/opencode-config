@@ -59,7 +59,7 @@ def reference_rows() -> list[tuple[str, str, str]]:
             continue
         provider = expected_provider(section)
         if provider:
-            rows.append((section.split(" — ")[0].replace("## ", ""), provider, match.group(1)))
+            rows.append((section.split(" - ")[0].replace("## ", ""), provider, match.group(1)))
     return rows
 
 

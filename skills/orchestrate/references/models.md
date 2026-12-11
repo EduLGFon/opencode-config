@@ -22,7 +22,7 @@ Refresh checklist:
 If a model is missing at launch, refresh this file and use a twin or the next tier.
 Never retry a dead ID.
 
-## Tier 0 — free on `opencode`
+## Tier 0 - free on `opencode`
 
 | Model | Family | Variants |
 | --- | --- | --- |
@@ -39,14 +39,14 @@ Never retry a dead ID.
 | `seaglass-alpha-free` | seaglass | minimal, low, medium, high, xhigh, max |
 | `subq-savant-1.4-free` | subq | low, high, max |
 
-## Tier 1 — free on `opencode-go`
+## Tier 1 - free on `opencode-go`
 
 | Model | Family | Variants |
 | --- | --- | --- |
 | `beam-contributor` | beam | low, medium, high, xhigh, max |
 | `iceman-contributor-free` | iceman | none |
 
-## Tier 2 — paid open models (owner approval required)
+## Tier 2 - paid open models (owner approval required)
 
 | Model | Family | Variants | USD per 1M in/out |
 | --- | --- | --- | --- |
@@ -94,7 +94,7 @@ The owner enables it; never infer it. In this mode:
 - Paid caps in `escalation.md` still apply. Every call is paid, so they bind much
   sooner; report spend before stopping.
 
-## Tier 3 — owner approval required
+## Tier 3 - owner approval required
 
 Tier 3, like tier 2, is forbidden by default. Under `default` the orchestrator
 may only use it after the owner explicitly says to (tier 3 may be requested via

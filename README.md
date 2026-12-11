@@ -35,3 +35,11 @@ git add -A && git commit -m "..." && git push
 - `commands/` - slash commands.
 - `skills/orchestrate/` - orchestration skill, deterministic pipeline (`pipeline.py`), one-shot integration (`integrate.py`) and tests.
 - `opencode.jsonc` - non-secret OpenCode settings.
+
+## Checks
+
+```sh
+cd skills/orchestrate
+python3 -m unittest discover -s scripts/tests -q
+python3 scripts/validate-models.py --strict
+```
