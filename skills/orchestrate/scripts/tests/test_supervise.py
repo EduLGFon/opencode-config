@@ -33,15 +33,15 @@ case "$*" in
   *"get /api/session/active"*)
     echo '{"data":{"@@SES@@":{"type":"running"},"@@BUSY@@":{"type":"running"}}}' ;;
   *"session.get"*"sessionID=@@SES@@"*)
-    echo '{"data":{"id":"@@SES@@","parentID":"@@PARENT@@","agent":"worker","model":{"id":"beam-free","providerID":"opencode","variant":"max"},"time":{"busy":1,"idle":2},"title":"w","cost":0,"outcome":"succeeded"}}' ;;
+    echo '{"data":{"id":"@@SES@@","parentID":"@@PARENT@@","agent":"worker","model":{"id":"beam-contributor","providerID":"opencode","variant":"max"},"time":{"busy":1,"idle":2},"title":"w","cost":0,"outcome":"succeeded"}}' ;;
   *"session.get"*"sessionID=@@CLEAN@@"*)
     echo '{"data":{"id":"@@CLEAN@@","agent":"worker","model":{"id":"hungerg-free","providerID":"opencode-go","variant":"none"},"time":{"busy":1,"idle":1},"title":"c","cost":0,"outcome":"succeeded"}}' ;;
   *"session.get"*"sessionID=@@BUSY@@"*)
-    echo '{"data":{"id":"@@BUSY@@","agent":"worker","model":{"id":"beam-free","providerID":"opencode","variant":"max"},"time":{"busy":1,"idle":0},"title":"b","cost":0}}' ;;
+    echo '{"data":{"id":"@@BUSY@@","agent":"worker","model":{"id":"beam-contributor","providerID":"opencode","variant":"max"},"time":{"busy":1,"idle":0},"title":"b","cost":0}}' ;;
   *"session.get"*"sessionID=@@IDLE@@"*)
-    echo '{"data":{"id":"@@IDLE@@","agent":"reviewer","model":{"id":"beam-free","providerID":"opencode","variant":"max"},"time":{"busy":1,"idle":2},"title":"i","cost":0,"outcome":"succeeded"}}' ;;
+    echo '{"data":{"id":"@@IDLE@@","agent":"reviewer","model":{"id":"beam-contributor","providerID":"opencode","variant":"max"},"time":{"busy":1,"idle":2},"title":"i","cost":0,"outcome":"succeeded"}}' ;;
   *"session.get"*"sessionID=@@FOREIGN@@"*)
-    echo '{"data":{"id":"@@FOREIGN@@","agent":"worker","model":{"id":"beam-free","providerID":"opencode","variant":"max"},"time":{"busy":1,"idle":2},"title":"f","cost":0,"outcome":"succeeded"}}' ;;
+    echo '{"data":{"id":"@@FOREIGN@@","agent":"worker","model":{"id":"beam-contributor","providerID":"opencode","variant":"max"},"time":{"busy":1,"idle":2},"title":"f","cost":0,"outcome":"succeeded"}}' ;;
   *"get /api/session/@@SES@@/message"*)
     echo '{"data":[{"id":"m1","type":"assistant","content":[{"type":"text","text":"Rate limit exceeded. Please try again later."}]}]}' ;;
   *"get /api/session/@@CLEAN@@/message"*)
@@ -96,7 +96,7 @@ class SuperviseTests(unittest.TestCase):
             ["src/a.ts"],
             state="running",
             started_at="2026-11-27T10:00:00Z",
-            model="opencode/beam-free#max",
+            model="opencode/beam-contributor#max",
             session=SES,
         )
         manifest["units"]["u2"] = tasklib.unit_template(
@@ -114,7 +114,7 @@ class SuperviseTests(unittest.TestCase):
             ["src/c.ts"],
             state="merged",
             started_at="2026-11-27T10:00:00Z",
-            model="opencode/beam-free#max",
+            model="opencode/beam-contributor#max",
             session=IDLE,
         )
         tasklib.save("demo", manifest)
@@ -152,7 +152,7 @@ class SuperviseTests(unittest.TestCase):
         self.assertEqual(payload["task"], "demo")
         row = next(r for r in payload["rows"] if r["unit"] == "u1")
         self.assertEqual(row["live"], "running")
-        self.assertEqual(row["live_model"], "opencode/beam-free#max")
+        self.assertEqual(row["live_model"], "opencode/beam-contributor#max")
         self.assertEqual(len(row["jobs"]), 1)
 
     def test_status_unknown_unit(self) -> None:
@@ -179,7 +179,7 @@ class SuperviseTests(unittest.TestCase):
         code, out, err = self.run_cli("probe", "--task", "demo", "--unit", "u1")
         self.assertEqual(code, 1, err)
         self.assertIn("RATE LIMITED", out)
-        self.assertIn("beam-free", out)
+        self.assertIn("beam-contributor", out)
 
     def test_probe_detects_log_rate_limit(self) -> None:
         from datetime import datetime, timezone

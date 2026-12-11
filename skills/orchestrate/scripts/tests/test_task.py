@@ -170,7 +170,7 @@ class TaskLibTest(unittest.TestCase):
             "commands": [],
             "acceptance": [],
             "findings": [],
-            "model": "opencode/beam-free#high",
+            "model": "opencode/beam-contributor#high",
             "tier": 0,
             "family": "beam",
         }
@@ -240,7 +240,7 @@ class TaskLibTest(unittest.TestCase):
     def test_tier2_only_rejects_non_tier2_calls(self) -> None:
         manifest = self.make_manifest(policy="tier2-only")
         with self.assertRaises(ValueError):
-            tasklib.add_call(manifest, None, "utility", "opencode/beam-free#low", 0, "DONE")
+            tasklib.add_call(manifest, None, "utility", "opencode/beam-contributor#low", 0, "DONE")
         call = tasklib.add_call(
             manifest, None, "utility", "opencode-go/muse-spark-1.3-contributor#high", 2, "DONE"
         )
@@ -253,7 +253,7 @@ class TaskLibTest(unittest.TestCase):
 
     def test_default_paid_call_needs_owner_approval(self) -> None:
         manifest = self.make_manifest(policy="default")
-        self.add_unit(manifest, model="opencode/beam-free#max", implementer_family="beam")
+        self.add_unit(manifest, model="opencode/beam-contributor#max", implementer_family="beam")
         tasklib.add_call(
             manifest, "u1", "worker", "opencode-go/deepseek-v4.1-flash#max", 2, "DONE"
         )
@@ -275,7 +275,7 @@ class TaskLibTest(unittest.TestCase):
 
     def test_tier2_only_manifest_rejects_free_unit_model(self) -> None:
         manifest = self.make_manifest(policy="tier2-only")
-        self.add_unit(manifest, model="opencode/beam-free#max", implementer_family="beam")
+        self.add_unit(manifest, model="opencode/beam-contributor#max", implementer_family="beam")
         errors, _ = tasklib.validate_manifest(manifest)
         self.assertTrue(any("tier2-only" in error for error in errors))
 
@@ -308,7 +308,7 @@ class TaskLibTest(unittest.TestCase):
 
     def test_price_and_cost(self) -> None:
         self.assertEqual(tasklib.price_for("opencode-go/deepseek-v4.1-flash#max"), (0.15, 0.60))
-        self.assertEqual(tasklib.price_for("opencode/beam-free#max"), (0.0, 0.0))
+        self.assertEqual(tasklib.price_for("opencode/beam-contributor#max"), (0.0, 0.0))
         self.assertAlmostEqual(
             tasklib.cost_usd("opencode-go/deepseek-v4.1-flash#max", 1_000_000, 1_000_000),
             0.75,
@@ -424,7 +424,7 @@ class TaskCliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         result = self.run_cli(
             "add-unit", "--task", "rl", "--id", "u1", "--objective", "do it",
-            "--owned", "src/x.py", "--model", "opencode/beam-free#max",
+            "--owned", "src/x.py", "--model", "opencode/beam-contributor#max",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         result = self.run_cli(
@@ -474,12 +474,12 @@ class TaskLibRateTest(unittest.TestCase):
 
     def test_free_twins_come_from_models_md(self) -> None:
         twins = tasklib.free_twins()
-        self.assertEqual(twins.get("beam-free"), "beam-free")
+        self.assertEqual(twins.get("tidepool-alpha-free"), "beam-contributor")
         self.assertIsNone(twins.get("deepseek-v4.1-flash-free"))
 
     def test_suggest_fallback_names_twin(self) -> None:
-        text = tasklib.suggest_fallback("opencode/beam-free#max", "default")
-        self.assertIn("beam-free", text)
+        text = tasklib.suggest_fallback("opencode/tidepool-alpha-free#max", "default")
+        self.assertIn("beam-contributor", text)
         self.assertIn("owner approval", text)
         tier2 = tasklib.suggest_fallback("opencode-go/glm-5.3-flash#max", "tier2-only")
         self.assertIn("tier-2", tier2)
@@ -491,7 +491,7 @@ class TaskLibRateTest(unittest.TestCase):
             manifest["units"][uid] = tasklib.unit_template(
                 uid, "x", [f"src/{uid}.ts"], state="running",
                 started_at="2026-11-27T10:00:00Z",
-                model="opencode/beam-free#max",
+                model="opencode/beam-contributor#max",
             )
         manifest["units"]["u3"] = tasklib.unit_template(
             "u3", "x", ["src/c.ts"], state="running",
@@ -500,20 +500,20 @@ class TaskLibRateTest(unittest.TestCase):
         )
         groups = tasklib.active_model_fanout(manifest)
         self.assertEqual(len(groups), 1)
-        self.assertEqual(groups[0]["model"], "beam-free")
+        self.assertEqual(groups[0]["model"], "beam-contributor")
         self.assertEqual(groups[0]["units"], ["u1", "u2"])
 
     def test_rate_cooldowns(self) -> None:
         manifest = tasklib.new_manifest("t", str(self.root), "main")
         manifest["units"]["u1"] = tasklib.unit_template("u1", "x", ["src/a.ts"])
         tasklib.add_call(
-            manifest, "u1", "worker", "opencode/beam-free#max", 0, "error",
+            manifest, "u1", "worker", "opencode/beam-contributor#max", 0, "error",
             error="429 Too Many Requests",
         )
         at = tasklib.parse_time(manifest["calls"][-1]["at"])
         rows = tasklib.rate_cooldowns(manifest, at=at)
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["model"], "opencode/beam-free#max")
+        self.assertEqual(rows[0]["model"], "opencode/beam-contributor#max")
         self.assertTrue(rows[0]["cooling"])
         self.assertIsNotNone(rows[0]["cooldown_until"])
 

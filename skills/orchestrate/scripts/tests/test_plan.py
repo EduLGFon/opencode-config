@@ -27,7 +27,7 @@ def base_unit(uid: str, **overrides) -> dict:
         "depends_on": [],
         "effort": "medium",
         "risk": "normal",
-        "model": "opencode/beam-free#high",
+        "model": "opencode/beam-contributor#high",
         "implementer_family": "beam",
         "acceptance": ["npm test"],
         "contracts": [],
@@ -105,8 +105,8 @@ class PlanTestCase(unittest.TestCase):
         self.assertEqual(self.wave_ids(data), [["u1", "u2"], ["u3"]])
         self.assertEqual(data["order"], ["u1", "u2", "u3"])
         self.assertEqual(len(data["warnings"]), 1)
-        self.assertIn("share beam-free", data["warnings"][0])
-        # beam-free is a free model: estimated cost is 0.0.
+        self.assertIn("share beam-contributor", data["warnings"][0])
+        # beam-contributor is a free model: estimated cost is 0.0.
         self.assertEqual(data["estimate_usd"], 0.0)
         for wave in data["waves"]:
             for unit in wave:
@@ -278,14 +278,14 @@ class PlanTestCase(unittest.TestCase):
         self.assertTrue(any("tier 2" in w and "approval" in w for w in data["warnings"]))
 
     def test_tier2_only_policy_warns_but_does_not_error(self):
-        spec = self.make_spec([base_unit("u1", model="opencode/beam-free#high")], policy="tier2-only")
+        spec = self.make_spec([base_unit("u1", model="opencode/beam-contributor#high")], policy="tier2-only")
         code, out, err = self.run_plan(["plan", self.write_spec(spec), "--json"])
         self.assertEqual(code, 0, err)
         data = json.loads(out)
         self.assertTrue(any("tier2-only" in w for w in data["warnings"]))
 
     def test_tier2_only_write_rejects_free_model(self):
-        spec = self.make_spec([base_unit("u1", model="opencode/beam-free#high")], policy="tier2-only")
+        spec = self.make_spec([base_unit("u1", model="opencode/beam-contributor#high")], policy="tier2-only")
         code, out, err = self.run_plan(["plan", self.write_spec(spec), "--write"])
         self.assertEqual(code, 2)
         self.assertIn("manifest invalid", err)
@@ -318,7 +318,7 @@ class PlanTestCase(unittest.TestCase):
             self.assertTrue(unit["owned_paths"])
         self.assertEqual(manifest["units"]["u3"]["depends_on"], ["u1", "u2"])
         self.assertEqual(
-            manifest["units"]["u1"]["model"], "opencode/beam-free#high"
+            manifest["units"]["u1"]["model"], "opencode/beam-contributor#high"
         )
 
     def test_context_flag_fills_empty_units_only(self):
@@ -357,7 +357,7 @@ class PlanTestCase(unittest.TestCase):
         self.assertEqual(code, 0, err)
         data = json.loads(out)
         self.assertTrue(
-            any("share beam-free" in w and "wave 1" in w for w in data["warnings"]),
+            any("share beam-contributor" in w and "wave 1" in w for w in data["warnings"]),
             data["warnings"],
         )
 
