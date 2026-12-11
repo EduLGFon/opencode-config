@@ -115,6 +115,11 @@ The reviewer must:
   check mode, lint/analyze and full test suite
 - treat a behavior change without a new test or explicit manual acceptance
   evidence as a major finding
+- report only defects that survive falsification: state the concrete failure and
+  consequence, and try to disprove each candidate against guards, call sites and
+  the unchanged side of changed interfaces
+- verify every `file:line` exists and account for every changed file; an
+  unexamined changed file blocks PASS; no style or formatting findings
 - leave tracked files unchanged and clean the artifacts it creates
 - report the reviewed SHA, commands, exit codes and severity-ordered findings
 - cap minors at 5 and nits at 5; blockers and majors are unlimited
@@ -167,6 +172,7 @@ independent reviewer sees it.
 - [ ] risk-appropriate checks pass: scoped for normal, full suite for risk units
 - [ ] behavior changes covered by tests or explicit manual evidence
 - [ ] reviewer PASS, no blocker or major, evidence includes commands and exit codes
+- [ ] every changed file examined; each finding names a concrete failure
 - [ ] review scope matched risk: diff-only for normal, full suite for risk units
 - [ ] flakes recorded, not silently passed
 - [ ] out-of-scope findings moved to follow-ups

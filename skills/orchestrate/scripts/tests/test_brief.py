@@ -112,6 +112,7 @@ class BriefTestCase(unittest.TestCase):
         # context, constraints, acceptance
         self.assertIn("Context: checkout module lives in src/checkout", text)
         self.assertIn("Commit all intended files", text)
+        self.assertIn("Report only observed results", text)
         self.assertIn("- npm test -- checkout must exit 0.", text)
         # forbidden actions
         self.assertIn("git push, deploy, migrations against shared data, history rewrite", text)
@@ -166,6 +167,8 @@ class BriefTestCase(unittest.TestCase):
         self.assertIn("BLOCKED; do not run a non-independent review", text)
         self.assertIn("do not\n  re-read the whole repo", text)
         self.assertIn("Review this worktree read-only", text)
+        self.assertIn("no style, naming or formatting", text)
+        self.assertIn("Account for every changed file", text)
         self.assertIn("two reviewers from two distinct families other than the implementer's", text)
         self.assertIn('"role": "reviewer"', text)
         self.assertIn('"status": "PASS | FAIL | BLOCKED"', text)
@@ -298,6 +301,7 @@ class BriefTestCase(unittest.TestCase):
         self.assertIn("Line 1: DONE, BLOCKED or NO-OP.", text)
         self.assertIn('"role": "utility"', text)
         self.assertIn("Make only the minimal requested change", text)
+        self.assertIn("Report only observed results", text)
         self.assertIn("Do not implement features", text)
         self.assertIn("launching subagents", text)
         self.assertIn("First: run `pwd`.", text)

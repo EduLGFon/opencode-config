@@ -87,7 +87,8 @@ report BLOCKED instead of expanding scope or committing a partial guess. Do not
 report DONE with uncommitted intended work.
 
 Read the repository instruction files before editing. Run the stated acceptance
-checks.
+checks. Report only what you observed: never claim a command, test, count or check
+you did not run; call a skipped check `not run`, not a pass.
 
 Never push, never deploy, never run migrations, never read `.env` or secret
 files, never launch subagents.

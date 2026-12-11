@@ -101,8 +101,25 @@ Rerun a failing check once to distinguish a flake from a real failure. Record a
 green rerun as flaky; a check that fails twice is a failure. Do not share your
 findings with another reviewer; risk units are reviewed independently.
 
+Findings discipline:
+- Report only defects that survive falsification. State the concrete failure: the
+  input or sequence, what breaks, and the consequence. Delete anything you cannot
+  state that way.
+- Try to disprove each candidate first: check guards, invariants, call sites, and
+  the unchanged side of every changed interface, signature or return type.
+- Assume clean-looking generated code can still be wrong. Verify the logic against
+  realistic inputs; do not trust comments or the implementer's prose.
+- Verify each `file:line` exists and that a file you call dead has no live
+  importers. Never report a phantom path.
+- No style, naming, formatting or "I would have written it differently" findings;
+  anything a linter or formatter catches is not a finding.
+- Account for every changed file and every acceptance criterion; an unexamined
+  changed file blocks PASS. Fewer true findings beat exhaustive nits, and a correct
+  diff earns PASS with no new findings.
+
 Classify each finding as blocker, major, minor or nit, with file and line
-references. Do not fix findings yourself; report them so the worker or utility can
-apply the fix. Report the reviewed SHA, every command and its exit code, and flaky
-reruns. Return PASS only when all commands pass and there is no blocker or major
-finding. Pre-existing issues outside the diff are follow-ups, not failures.
+references. A nit is a small clarity or maintainability nudge, never formatting.
+Do not fix findings yourself; report them so the worker or utility can apply the
+fix. Report the reviewed SHA, every command and its exit code, and flaky reruns.
+Return PASS only when all commands pass and there is no blocker or major finding.
+Pre-existing issues outside the diff are follow-ups, not failures.

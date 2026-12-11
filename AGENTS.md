@@ -56,6 +56,7 @@ Global defaults: ~/.config/opencode/AGENTS.md
 - Docs live under `docs/`. Root exceptions: `README.md`, `ARCHITECTURE.md`, `AGENTS.md`, `TODO.md`, `DECISIONS.md`, `CHANGELOG.md`, `SECURITY.md`, `LICENSE`.
 - Delete stale or duplicate docs. One canonical doc per topic. Link, do not copy.
 - Update docs in the same change as the code they describe.
+- Never invent commands, flags, URLs, versions or features. Use only what the repo or diff shows; if unverifiable, leave a `TODO`, and edit the section that changed rather than rewriting the page.
 - Short bullets and tables. Relative links to real files only. No absolute machine paths, secrets, personal data, or filler.
 - English for code, comments, commits, and docs. User-visible strings use the project language. Existing project docs may stay in their language.
 - Every project `README.md`: purpose, stack, setup, exact commands, docs index. No agent rules, no changelog.
