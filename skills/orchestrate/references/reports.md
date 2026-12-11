@@ -68,6 +68,14 @@ Keep the report compact. Full command logs belong in `evidence/`, not in chat.
 Cap `minor` findings at 5 and `nit` findings at 5; blockers and majors are never
 capped. Put long evidence in a file and reference its path.
 
+## Pipeline ingestion
+
+`pipeline.py` reads the session's last assistant message, extracts the final
+```json block, injects real `usage` from `GET /api/session/{id}`, validates it,
+and calls `tasklib.ingest_report`. The orchestrator never sees the report and does
+not re-emit it. A missing or invalid report is a failed attempt; the pipeline
+stops or resumes the worker instead of merging.
+
 ## Orchestrator ingestion
 
 ```text
@@ -79,6 +87,8 @@ Ingestion validates the schema, copies the report into `reports/`, records one
 call with model/tier/tokens/cost, and advances the unit:
 
 - worker DONE -> `review_ready`; BLOCKED -> `blocked`; NO-OP -> `noop`
+- `usage.tokens_in` / `tokens_out` come from the session, not the child's guess;
+  `task.py status` and the budget then reflect real spend.
 - explore DONE -> `review_ready` when it wrote files, otherwise `noop`; BLOCKED -> `blocked`
 - reviewer PASS -> `reviewing` until the required independent families have passed;
   then `passed` and `reviewed_sha` is pinned

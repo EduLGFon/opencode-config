@@ -273,6 +273,30 @@ class WatchTests(unittest.TestCase):
         self.assertIn("CHECKS", proc.stdout)
         self.assertIn("SUGGESTIONS", proc.stdout)
 
+    def test_quiet_healthy_is_one_line(self) -> None:
+        self.write_manifest(started_at="2026-11-17T17:55:00Z")
+        env = {**os.environ, "ORCHESTRATE_ROOT": str(self.root)}
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPT), "--task", "demo", "--quiet", "--at", AT],
+            text=True,
+            capture_output=True,
+            env=env,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "OK demo: 1 unit(s), no attention")
+
+    def test_quiet_attention_prints_full_output(self) -> None:
+        self.write_manifest(started_at="2026-11-17T17:20:00Z")
+        env = {**os.environ, "ORCHESTRATE_ROOT": str(self.root)}
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPT), "--task", "demo", "--quiet", "--at", AT],
+            text=True,
+            capture_output=True,
+            env=env,
+        )
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn("CHECKS", proc.stdout)
+
     def test_watch_does_not_write_manifest(self) -> None:
         path = self.write_manifest(started_at="2026-11-17T17:55:00Z")
         before = path.read_bytes()

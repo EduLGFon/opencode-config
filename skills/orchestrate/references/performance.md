@@ -1,5 +1,6 @@
 # Performance: where orchestration time and tokens go
 
+Design notes, not a runtime reference. Do not load this file during a task.
 Estimates below are reasoned planning guidance, not measured telemetry. Grounding
 cites the skill text that creates the cost.
 

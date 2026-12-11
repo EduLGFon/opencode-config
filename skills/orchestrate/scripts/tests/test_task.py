@@ -518,5 +518,46 @@ class TaskLibRateTest(unittest.TestCase):
         self.assertIsNotNone(rows[0]["cooldown_until"])
 
 
+class TaskLibModelSelectionTest(unittest.TestCase):
+    def test_details_parse_family_and_variants(self) -> None:
+        self.assertEqual(tasklib.model_family("opencode/beam-contributor#high"), "beam")
+        self.assertEqual(tasklib.model_family("opencode-go/deepseek-v4.1-flash#low"), "deepseek")
+        self.assertIn("low", tasklib.model_variants("opencode-go/deepseek-v4.1-flash#low"))
+        self.assertEqual(tasklib.model_variants("opencode-go/iceman-contributor-free"), [])
+
+    def test_model_ref_uses_provider_by_tier(self) -> None:
+        self.assertEqual(tasklib.model_ref("beam-contributor", "low"), "opencode-go/beam-contributor#low")
+        self.assertEqual(tasklib.model_ref("tidepool-alpha-free", "low"), "opencode/tidepool-alpha-free#low")
+        self.assertEqual(tasklib.model_ref("iceman-contributor-free", "none"), "opencode-go/iceman-contributor-free")
+
+    def test_default_reviewer_candidates_exclude_implementer_family(self) -> None:
+        candidates = tasklib.reviewer_candidates("deepseek", "default")
+        self.assertTrue(candidates)
+        self.assertTrue(all(item["tier"] in (0, 1) for item in candidates))
+        self.assertFalse(any(item["family"] == "deepseek" for item in candidates))
+        self.assertEqual(candidates[0]["tier"], 0)
+
+    def test_tier2_only_reviewer_candidates_stay_in_pool(self) -> None:
+        candidates = tasklib.reviewer_candidates("deepseek", "tier2-only")
+        self.assertTrue(candidates)
+        self.assertTrue(all(item["tier"] == 2 for item in candidates))
+        self.assertFalse(any(item["family"] == "deepseek" for item in candidates))
+
+    def test_next_variant_walks_up_then_stops(self) -> None:
+        self.assertEqual(
+            tasklib.next_variant("opencode-go/deepseek-v4.1-flash#low"),
+            "opencode-go/deepseek-v4.1-flash#high",
+        )
+        self.assertEqual(
+            tasklib.next_variant("opencode-go/deepseek-v4.1-flash#high"),
+            "opencode-go/deepseek-v4.1-flash#max",
+        )
+        self.assertIsNone(tasklib.next_variant("opencode-go/deepseek-v4.1-flash#max"))
+        self.assertEqual(
+            tasklib.next_variant("opencode-go/iceman-contributor-free"),
+            None,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

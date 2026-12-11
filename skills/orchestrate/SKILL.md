@@ -16,8 +16,19 @@ Load these from this skill's directory
 `references/briefs.md` when launching, `references/verification.md` at G2,
 `references/integration.md` at G3/G4, `references/escalation.md` on failure,
 `references/manifest.md` for task state, `references/reports.md` for the
-structured report contract, `references/tools.md` for the command map, and
-`references/performance.md` for time/token budgets.
+structured report contract, and `references/tools.md` for the command map.
+`references/performance.md` is design notes, not a runtime reference.
+
+Run the mechanical loop through `pipeline.py` (`run-unit` or `run-task`). The
+pipeline owns the worktree, worker launch, report ingest, review, failure
+forwarding, gates and merge; see `references/pipeline.md`. Use the manual flow in
+this file for planning, exceptions and anything the pipeline stops on.
+
+Keep the orchestrator context small: read only the manifest, reports, briefs,
+references and instruction files. Send source reads, diffs, screenshots and log
+inspection to `explore` or `reviewer`. Never print a full diff; use
+`git diff --name-only` or `--stat`. Batch independent shell calls into one
+`execute` block and run `watch.py --quiet` once per turn.
 
 The helpers in `scripts/` enforce the gates instead of relying on memory:
 
@@ -28,6 +39,9 @@ The helpers in `scripts/` enforce the gates instead of relying on memory:
 | `preflight.py` | G0 environment, catalog, concurrent-orchestrator and overlap checks |
 | `gate.py` | G2 unit gate, G3 premerge checks, G4 task-done gate |
 | `plan.py`, `brief.py` | Validate units, build waves, estimate cost, render briefs |
+| `pipeline.py` | Drive worker, review, failure forwarding, gates and merge |
+| `integrate.py` | One-shot premerge, rebase, range-diff, merge, smoke |
+| `agentapi.py` | Server API client for pipeline sessions |
 | `validate-models.py` | Validate model IDs, variants and catalog drift |
 
 A tool that cannot run is a failure, not a pass. Never hand-edit `task.json` or a
@@ -69,8 +83,9 @@ Investigate (delegate to `explore`) → plan → design contracts → implement
    instruction files, catalog, disk and other active tasks; it fails on owned-path
    overlap. Never disturb work you did not create. A dirty tree is expected: never
    commit, stash, reset or revert unrelated changes.
-4. Load `references/models.md`. If it is older than 14 days or the validator reports
-   drift, refresh from the `models` tool before choosing.
+4. Load `references/models.md`. Run `validate-models.py`; refresh from the
+   `models` tool only when the file is older than 14 days or the validator reports
+   drift. Do not call the `models` tool on every task.
 5. Read the repo instruction files and copy the exact build, format, lint and test
    commands into the unit acceptance and the context packet. Never invent commands.
    For normal-risk units record the scoped invocation (changed tests or package);
@@ -180,13 +195,15 @@ Rules:
    `HEAD`, create the branch with `git -C <wt> switch -c orch/<task-slug>/<unit>-<timestamp>`.
    Record it immediately:
    `task.py set-unit --task <slug> --id <unit> --state running --worktree <wt> --branch <branch> --base-sha <sha> --session <ses>`.
-2. Generate the brief with
-   `plan.py brief --task <slug> --unit <unit> --role worker [--model ...]`.
+2. Generate the brief to a file with
+   `plan.py brief --task <slug> --unit <unit> --role worker --out <task>/briefs/<unit>.worker.md`.
    It is self-contained: objective, worktree, base and branch, owned paths,
    contracts, depends-on, context packet, constraints, acceptance, forbidden
    actions and the structured report contract. Include the `pwd` assertion. The
-   `subagent` tool has no working-directory parameter: every shell call must pass
-   `workdir=<worktree>` or start with `cd <worktree> &&`.
+   `subagent` prompt is two lines: read that file and follow it. Never paste the
+   rendered brief into the prompt. The `subagent` tool has no working-directory
+   parameter: every shell call in the brief must pass `workdir=<worktree>` or
+   start with `cd <worktree> &&`.
 3. Launch `worker` with the chosen model and variant. Launch every independent
    worker at once. Do not poll. Record the model, tier, session and outcome with
    `task.py call` when a launch fails before it can return a report.
@@ -199,8 +216,10 @@ Rules:
    free model.
 4. As soon as a worker returns, ingest its JSON report with
    `task.py report --task <slug> --file <report>`. Then launch its `reviewer` with
-   `plan.py brief --role reviewer`. For BLOCKED or NO-OP, inspect the report;
-   neither is mergeable. Reviewers for different units run concurrently.
+   `plan.py brief --role reviewer --out <task>/briefs/<unit>.reviewer.md`. For
+   BLOCKED or NO-OP, inspect the report; neither is mergeable. Reviewers for
+   different units run concurrently. Prefer `pipeline.py run-unit`, which does
+   all of this without the orchestrator in the loop.
 
 ## 5. Verify
 
@@ -254,7 +273,9 @@ Full matrix, stall bounds, caps and task budget: `references/escalation.md`.
 - A missing or unavailable model: refresh `references/models.md`, use a twin or the
   next free tier within the active model policy, and update the reference. Never
   retry a dead ID and never move to a paid tier without a recorded owner approval.
-- Run `watch.py --task <slug>` at the start of every turn. Exit 1 means an overdue
+- Run `watch.py --task <slug> --quiet` once at the start of every turn. Do not
+  also run `task.py status`; the quiet check prints one line when healthy and the
+  full status only on attention. Exit 1 means an overdue
   unit, a rate limit, model fan-out or the budget warning threshold: inspect,
   run `supervise.py probe --task <slug> [--record]`, then resume with findings or
   switch model within the policy (a paid tier only with a recorded owner
@@ -282,7 +303,10 @@ Detailed G3/G4 procedure: `references/integration.md`.
 
 1. Auto-merge each unit as soon as G2 passes. Never wait for unrelated units and
    never ask the owner before a normal merge.
-2. Integrate serially, one unit at a time: run
+2. Integrate serially, one unit at a time. Prefer
+   `integrate.py --task <slug> --unit <unit>`, which runs the premerge gate,
+   re-checks shared state, rebases, compares range-diff, reruns checks, merges and
+   runs the post-merge smoke. The manual sequence is the contract it enforces:
    `gate.py premerge --task <slug> --unit <unit>` → re-check shared state → rebase
    → rerun checks → merge → smoke. The premerge gate checks the clean target,
    reviewed SHA and serial lock; it never merges. Use a clean target or a dedicated
@@ -299,6 +323,7 @@ Detailed G3/G4 procedure: `references/integration.md`.
    abort a rebase but never resolves code conflicts.
 5. Record the merge:
    `task.py set-unit --task <slug> --id <unit> --state merged --merge-sha <sha>`.
+   `integrate.py` records it for you.
    Post-merge checks run through a reviewer or a utility doing read-only checks. If
    they fail, revert the unit's merge with a new commit immediately so the target
    stays green, then report.

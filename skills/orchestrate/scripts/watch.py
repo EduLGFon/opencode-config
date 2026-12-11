@@ -281,6 +281,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--rate-window", type=int, default=30, metavar="MIN")
     parser.add_argument("--stall-factor", type=float, default=1.5)
     parser.add_argument("--budget-warn", type=float, default=0.8, metavar="FRACTION")
+    parser.add_argument(
+        "--quiet",
+        action="store_true",
+        help="print one line when healthy; full output only on attention",
+    )
     return parser
 
 
@@ -308,6 +313,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     if args.json:
         print(json.dumps(result, indent=2))
+    elif args.quiet and exit_code == 0:
+        units = len(result["status"]["units"])
+        print(f"OK {args.task}: {units} unit(s), no attention")
     else:
         print(render(result))
     return exit_code

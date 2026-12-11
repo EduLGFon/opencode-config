@@ -4,6 +4,9 @@ service.json
 *.key
 *.pem
 
+# Generated orchestration briefs
+skills/orchestrate/briefs/
+
 # Python caches
 __pycache__/
 *.pyc

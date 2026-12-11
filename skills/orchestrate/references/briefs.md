@@ -4,9 +4,20 @@ Every subagent starts with a fresh context. A brief must be self-contained:
 the agent sees only this packet, not the orchestrator's conversation.
 
 `plan.py brief` renders these templates from the manifest and appends the
-structured report contract. Every subagent ends with the JSON report defined in
-`references/reports.md`; a prose-only response is incomplete evidence. The
-orchestrator ingests it with `task.py report`.
+structured report contract. Always render to a file with
+`--out <task>/briefs/<unit>.<role>.md`; pass the path to the subagent, never the
+rendered text. The prompt is two lines:
+
+```text
+Read <absolute brief path> and follow it exactly.
+Worktree: <absolute worktree path>. Reply with the structured JSON report as the
+last thing in your response.
+```
+
+Every subagent ends with the JSON report defined in `references/reports.md`; a
+prose-only response is incomplete evidence. `pipeline.py` extracts the last JSON
+block from the session and ingests it with `tasklib.ingest_report`; the manual
+orchestrator writes it to a file and runs `task.py report --file`.
 
 ## Working directory
 
@@ -93,8 +104,9 @@ Rules for the orchestrator:
 - State the task model policy in every brief. Under `default`, the brief names only
   tier 0/1 models unless a tier 2/3 owner approval is recorded; under `tier2-only`,
   the reviewer brief names only tier-2 models and offers no free-tier fallback.
-- Generate the brief with `plan.py brief`; do not hand-copy the template. Ingest the
-  returned JSON with `task.py report`.
+- Generate the brief with `plan.py brief --out <path>`; do not hand-copy the
+  template and do not paste it into the prompt. Ingest the returned JSON with
+  `task.py report` or let `pipeline.py` ingest it.
 - Give every unit the same context packet path when one exists. It replaces repeated
   exploration and repeated context in each brief.
 - For normal-risk units, put the scoped test invocation in acceptance (the changed
