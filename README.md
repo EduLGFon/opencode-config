@@ -33,5 +33,5 @@ git add -A && git commit -m "..." && git push
 - `AGENTS.md` - global rules loaded by OpenCode.
 - `agents/` - subagent prompts (orchestrator, worker, reviewer, utility).
 - `commands/` - slash commands.
-- `skills/orchestrate/` - orchestration skill and its scripts/tests.
+- `skills/orchestrate/` - orchestration skill, deterministic pipeline (`pipeline.py`), one-shot integration (`integrate.py`) and tests.
 - `opencode.jsonc` - non-secret OpenCode settings.

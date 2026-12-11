@@ -129,6 +129,11 @@ All figures are planning estimates, not measured facts.
 - [x] `orchestrate-supervisor` plugin: `supervise_status/probe/cancel` model tools with caller-subtree scoping.
 - [x] Session IDs recorded at launch and printed in briefs, so silent children stay addressable.
 - [x] Orphan detection: `supervise.py orphans` finds shell jobs whose owning session is idle; `full_codemode` enables the native session+job+subagent interrupt.
+- [x] File-pointer briefs and hidden child reports: `brief.py --out`, pipeline-extracted JSON, one-line orchestrator wake.
+- [x] Deterministic `pipeline.py` loop with API root sessions, failure forwarding, caps and real usage capture.
+- [x] One-shot `integrate.py` for premerge, rebase, range-diff, merge and smoke.
+- [x] `watch.py --quiet` and no duplicate `task.py status` per turn.
+- [x] Read allowlist for the orchestrator; source, diff and screenshot reads go to explore/reviewer.
 
 ## 10. Do not do
 

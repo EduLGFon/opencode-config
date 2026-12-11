@@ -941,6 +941,75 @@ def latest_reports(slug: str, unit: dict) -> dict[str, dict]:
 # ------------------------------------------------------------------------ status
 
 
+def usage_summary(manifest: dict) -> dict:
+    """Aggregate real token and cost usage from recorded calls."""
+    units: dict[str, dict[str, dict]] = {}
+    models: dict[str, dict] = {}
+    totals = {"calls": 0, "tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0}
+    for call in manifest.get("calls", []):
+        tokens_in = int(call.get("tokens_in") or 0)
+        tokens_out = int(call.get("tokens_out") or 0)
+        cost = float(call.get("cost_usd") or 0.0)
+        totals["calls"] += 1
+        totals["tokens_in"] += tokens_in
+        totals["tokens_out"] += tokens_out
+        totals["cost_usd"] += cost
+        unit = call.get("unit") or "(task)"
+        role = call.get("role") or "unknown"
+        row = units.setdefault(unit, {}).setdefault(
+            role, {"calls": 0, "tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0}
+        )
+        row["calls"] += 1
+        row["tokens_in"] += tokens_in
+        row["tokens_out"] += tokens_out
+        row["cost_usd"] += cost
+        model = call.get("model") or "unknown"
+        model_row = models.setdefault(
+            model, {"calls": 0, "tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0}
+        )
+        model_row["calls"] += 1
+        model_row["tokens_in"] += tokens_in
+        model_row["tokens_out"] += tokens_out
+        model_row["cost_usd"] += cost
+    totals["cost_usd"] = round(totals["cost_usd"], 6)
+    for roles in units.values():
+        for entry in roles.values():
+            entry["cost_usd"] = round(entry["cost_usd"], 6)
+    for row in models.values():
+        row["cost_usd"] = round(row["cost_usd"], 6)
+    return {
+        "task": manifest.get("task"),
+        "totals": totals,
+        "units": [
+            {"unit": unit, "roles": roles}
+            for unit, roles in sorted(
+                units.items(), key=lambda item: -sum(row["tokens_in"] for row in item[1].values())
+            )
+        ],
+        "models": sorted(
+            ({"model": model, **row} for model, row in models.items()),
+            key=lambda row: -row["tokens_in"],
+        ),
+    }
+
+
+def format_usage(data: dict) -> str:
+    totals = data["totals"]
+    lines = [
+        f"Task: {data.get('task')}  calls: {totals['calls']}  "
+        f"tokens in/out: {totals['tokens_in']}/{totals['tokens_out']}  "
+        f"cost: {totals['cost_usd']:.4f}"
+    ]
+    for unit in data.get("units", []):
+        for role, row in sorted(unit["roles"].items()):
+            lines.append(
+                f"{unit['unit']:<10} {role:<9} calls={row['calls']:<4} "
+                f"in={row['tokens_in']:<9} out={row['tokens_out']:<8} "
+                f"cost={row['cost_usd']:.4f}"
+            )
+    return "\n".join(lines)
+
+
 def status(manifest: dict, at: datetime | None = None, rate_window_min: int = 30) -> dict:
     at = at or datetime.now(timezone.utc)
     rows = []
@@ -1052,7 +1121,8 @@ def render_markdown(manifest: dict) -> str:
     lines = [
         f"# Orchestration report: {manifest.get('task')}",
         "",
-        f"- Target: `{target.get('repo')}` @ `{target.get('ref')}` (start `{target.get('start_sha')}`)",
+        f"- Target: `{target.get('repo')}` @ `{target.get('ref')}` (start `{target.get('start_sha')}`, "
+        f"final `{target.get('final_sha') or '-'}`)",
         f"- Model policy: `{manifest.get('policy', {}).get('name')}`",
         f"- Created: {manifest.get('created_at')}  Updated: {manifest.get('updated_at')}",
         f"- Spend: ${float(budget.get('spent_usd', 0.0)):.4f}"

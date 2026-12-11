@@ -63,6 +63,13 @@ class Store:
         return result
 
 
+def compact_rows(rows: list[dict]) -> list[dict]:
+    return [
+        {"cmd": row["cmd"], "exit": row["exit"], "duration_s": row["duration_s"]}
+        for row in rows
+    ]
+
+
 def run_check(cmd: str, cwd: Path, timeout: int) -> dict:
     started = time.monotonic()
     try:
@@ -87,6 +94,7 @@ def run_check(cmd: str, cwd: Path, timeout: int) -> dict:
         "cmd": cmd,
         "exit": code,
         "duration_s": round(time.monotonic() - started, 2),
+        "output": output,
         "output_tail": output[-4000:],
     }
 
@@ -117,22 +125,25 @@ class Integrator:
     # ------------------------------------------------------------------ helpers
 
     def premerge(self) -> tuple[bool, list[dict], list[str]]:
-        proc = subprocess.run(
-            [
-                sys.executable,
-                str(SKILL_DIR / "gate.py"),
-                "premerge",
-                "--task",
-                self.task,
-                "--unit",
-                self.unit_id,
-                "--json",
-            ],
-            text=True,
-            capture_output=True,
-            timeout=120,
-            check=False,
-        )
+        try:
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(SKILL_DIR / "gate.py"),
+                    "premerge",
+                    "--task",
+                    self.task,
+                    "--unit",
+                    self.unit_id,
+                    "--json",
+                ],
+                text=True,
+                capture_output=True,
+                timeout=120,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            return False, [], [f"premerge gate failed to run: {error}"]
         try:
             payload = json.loads(proc.stdout) if proc.stdout.strip() else {}
         except json.JSONDecodeError:
@@ -217,6 +228,14 @@ class Integrator:
         if code != 0:
             return self.fail(f"cannot read target HEAD: {err}")
         target_before = head.strip()
+        code, ref_sha, err = git(repo, "rev-parse", ref)
+        if code != 0 or ref_sha != target_before:
+            return self.fail(f"target ref {ref!r} moved or cannot be resolved")
+        code, current, _err = git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+        if code != 0:
+            return self.fail("cannot read target branch")
+        if current != "HEAD" and ref and not tasklib.SHA_RE.match(ref) and current != ref:
+            return self.fail(f"target checkout is on {current}, expected {ref}")
         code, branch, err = git(worktree, "rev-parse", "--abbrev-ref", "HEAD")
         if code != 0 or branch == "HEAD":
             return self.fail("unit worktree is not on a branch")
@@ -248,9 +267,12 @@ class Integrator:
         check_rows: list[dict] = []
         for cmd in unit.get("acceptance") or []:
             row = run_check(str(cmd), worktree, self.check_timeout)
+            evidence = (
+                tasklib.evidence_dir(self.task)
+                / f"{self.unit_id}-postrebase-{len(check_rows) + 1}.log"
+            )
+            tail(evidence, row.pop("output"))
             check_rows.append(row)
-            evidence = tasklib.evidence_dir(self.task) / f"{self.unit_id}-postrebase-{len(check_rows)}.log"
-            tail(evidence, row["output_tail"])
             if row["exit"] != 0:
                 return self.fail(
                     f"acceptance failed after rebase: {cmd}", checks=checks, check_rows=check_rows
@@ -264,7 +286,7 @@ class Integrator:
                 "target_before": target_before,
                 "rebased_sha": rebased,
                 "checks": checks,
-                "check_rows": check_rows,
+                "check_rows": compact_rows(check_rows),
             }
 
         code, out, err = git(
@@ -311,9 +333,12 @@ class Integrator:
         smoke_rows: list[dict] = []
         for cmd in unit.get("acceptance") or []:
             row = run_check(str(cmd), repo, self.check_timeout)
+            evidence = (
+                tasklib.evidence_dir(self.task)
+                / f"{self.unit_id}-smoke-{len(smoke_rows) + 1}.log"
+            )
+            tail(evidence, row.pop("output"))
             smoke_rows.append(row)
-            evidence = tasklib.evidence_dir(self.task) / f"{self.unit_id}-smoke-{len(smoke_rows)}.log"
-            tail(evidence, row["output_tail"])
             if row["exit"] != 0:
                 code, out, err = git(repo, "revert", "-m", "1", merge_sha, "--no-edit")
                 revert_sha = git(repo, "rev-parse", "HEAD")[1] if code == 0 else None
@@ -346,8 +371,8 @@ class Integrator:
             "rebased_sha": rebased,
             "merge_sha": merge_sha,
             "checks": checks,
-            "check_rows": check_rows,
-            "smoke_rows": smoke_rows,
+            "check_rows": compact_rows(check_rows),
+            "smoke_rows": compact_rows(smoke_rows),
         }
 
 

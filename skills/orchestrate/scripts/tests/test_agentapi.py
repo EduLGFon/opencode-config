@@ -58,7 +58,10 @@ class SessionTests(unittest.TestCase):
     def test_last_assistant_text_uses_final_text_message(self) -> None:
         api = FakeApi(
             messages=[
-                {"type": "user", "content": [{"type": "text", "text": "hi"}]},
+                {
+                    "type": "assistant",
+                    "content": [{"type": "text", "text": "final report"}],
+                },
                 {
                     "type": "assistant",
                     "content": [
@@ -66,13 +69,21 @@ class SessionTests(unittest.TestCase):
                         {"type": "text", "text": "first"},
                     ],
                 },
-                {
-                    "type": "assistant",
-                    "content": [{"type": "text", "text": "final report"}],
-                },
+                {"type": "user", "content": [{"type": "text", "text": "hi"}]},
             ]
         )
         self.assertEqual(api.last_assistant_text("ses"), "final report")
+
+    def test_last_assistant_text_prefers_json_report(self) -> None:
+        fence = chr(96) * 3
+        report = fence + "json\n{\"version\":1,\"role\":\"worker\"}\n" + fence
+        api = FakeApi(
+            messages=[
+                {"type": "assistant", "content": [{"type": "text", "text": "newest note"}]},
+                {"type": "assistant", "content": [{"type": "text", "text": report}]},
+            ]
+        )
+        self.assertEqual(api.last_assistant_text("ses"), report)
 
     def test_usage_reads_token_shape(self) -> None:
         api = FakeApi(

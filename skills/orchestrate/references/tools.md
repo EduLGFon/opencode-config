@@ -10,7 +10,8 @@ product repository. `ORCHESTRATE_ROOT` overrides the root for tests.
 preflight.py          G0: environment, model catalog, other orchestrators
 task.py init          create the manifest (or use plan.py plan --write)
 plan.py plan          validate units, build waves, estimate cost, warn on model fan-out
-plan.py brief         generate a self-contained worker/reviewer brief (with session line)
+plan.py brief --out   write a self-contained worker/reviewer brief to a file
+pipeline.py           drive worker, review, fixes, gates and merge in one background run
 task.py report        ingest the structured report, record the call, advance state
 watch.py              every turn: stalls, rate limits, fan-out, budget
 supervise.py          live state: status, rate-limit probe, interrupt, job cancel
@@ -32,6 +33,7 @@ task.py call --task SLUG --role ROLE --tier 0-3 --outcome OUTCOME ...
 task.py rate-limit --task SLUG --unit U --error TEXT [--model M] [--tier N] [--role R] [--session SES]
 task.py report --task SLUG --file REPORT.json
 task.py status --task SLUG [--json]
+task.py usage --task SLUG [--json]
 task.py check --task SLUG
 task.py approve --task SLUG --scope TEXT [--note TEXT]
 task.py path --task SLUG
@@ -44,6 +46,9 @@ task.py path --task SLUG
   quota or `resource_exhausted`, and whenever `supervise.py probe` finds a live
   hit you handle by hand.
 - `status` shows units, elapsed time, review progress and spend.
+- `usage` aggregates real tokens and cost per unit, role and model. The pipeline
+  fills `tokens_in`/`tokens_out` from the server session; manual launches can
+  still pass `--tokens-in`/`--tokens-out` to `task.py call`.
 - `check` validates the manifest before G2/G4.
 - Manifest schema and states: `references/manifest.md`.
 
@@ -197,7 +202,8 @@ smoke test. A failed post-merge check reverts the merge with a new commit.
 ```text
 plan.py plan SPEC.json [--json] [--write] [--force] [--max-concurrency 8] [--context PATH]
 plan.py brief --task SLUG --unit UID --role worker|reviewer|explore|utility \
-  [--model MODEL#VARIANT] [--implementer-family FAMILY] [--out PATH]
+  --out <task>/briefs/UID.ROLE.md \
+  [--model MODEL#VARIANT] [--implementer-family FAMILY]
 ```
 
 `plan` validates the unit graph, rejects cycles, unknown dependencies and overlapping

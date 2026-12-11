@@ -128,12 +128,19 @@ class AgentApi:
             raise ApiError(f"session {session} returned no info")
         return info
 
-    def messages(self, session: str) -> list[dict]:
-        data = self.call("get", f"/api/session/{session}/message")
+    def messages(self, session: str, limit: int = 100) -> list[dict]:
+        data = self.call(
+            "get",
+            f"/api/session/{session}/message",
+            params={"limit": str(limit), "order": "desc", "type": "assistant"},
+        )
+        if isinstance(data, dict):
+            data = data.get("data") or []
         return data if isinstance(data, list) else []
 
     def last_assistant_text(self, session: str) -> str:
-        for message in reversed(self.messages(session)):
+        texts: list[str] = []
+        for message in self.messages(session):
             if message.get("type") != "assistant":
                 continue
             parts = message.get("content") or []
@@ -143,8 +150,11 @@ class AgentApi:
                 if isinstance(part, dict) and part.get("type") == "text"
             ).strip()
             if text:
+                texts.append(text)
+        for text in texts:
+            if "\"role\"" in text and "json" in text:
                 return text
-        return ""
+        return texts[0] if texts else ""
 
     def usage(self, session: str) -> dict:
         info = self.session(session)

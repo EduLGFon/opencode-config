@@ -312,6 +312,28 @@ class SuperviseTests(unittest.TestCase):
         self.assertIn("subtree", err)
         self.assertNotIn("post /api/session", self.stub_calls())
 
+    def test_known_sessions_includes_reviewers_and_calls(self) -> None:
+        manifest = tasklib.load("demo")
+        manifest["units"]["u1"]["reviewer_sessions"] = ["ses_REV1"]
+        manifest["units"]["u1"]["pipeline_sessions"] = ["ses_ROOT1"]
+        manifest["calls"].append({"unit": "u2", "session": "ses_CALL1", "role": "worker"})
+        known = supervise.known_sessions(manifest)
+        self.assertEqual(known["ses_REV1"], "u1")
+        self.assertEqual(known["ses_ROOT1"], "u1")
+        self.assertEqual(known["ses_CALL1"], "u2")
+        self.assertEqual(supervise.pipeline_sessions(manifest), {"ses_ROOT1"})
+
+    def test_interrupt_pipeline_root_outside_subtree(self) -> None:
+        manifest = tasklib.load("demo")
+        manifest["units"]["u1"]["pipeline_sessions"] = [SES]
+        tasklib.save("demo", manifest)
+        code, out, err = self.run_cli(
+            "interrupt", "--task", "demo", "--unit", "u1", "--reason", "x",
+            "--caller", CLEAN,
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("interrupted", out)
+
     def test_interrupt_unit_without_session(self) -> None:
         manifest = tasklib.load("demo")
         manifest["units"]["u1"]["session"] = None

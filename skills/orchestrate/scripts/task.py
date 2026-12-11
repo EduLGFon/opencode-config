@@ -226,6 +226,16 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_usage(args: argparse.Namespace) -> int:
+    manifest = load(args.task)
+    data = tasklib.usage_summary(manifest)
+    if args.json:
+        dump(data)
+    else:
+        print(tasklib.format_usage(data))
+    return 0
+
+
 def cmd_check(args: argparse.Namespace) -> int:
     manifest = load(args.task)
     errors, warnings = tasklib.validate_manifest(manifest)
@@ -375,6 +385,11 @@ def build_parser() -> argparse.ArgumentParser:
     status.add_argument("--at", help="ISO time for deterministic tests")
     status.add_argument("--rate-window", type=int, default=30)
     status.set_defaults(func=cmd_status)
+
+    usage = sub.add_parser("usage", help="show real token and cost usage")
+    usage.add_argument("--task", required=True)
+    usage.add_argument("--json", action="store_true")
+    usage.set_defaults(func=cmd_usage)
 
     check = sub.add_parser("check", help="validate the manifest")
     check.add_argument("--task", required=True)

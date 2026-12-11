@@ -16,13 +16,17 @@ Load these from this skill's directory
 `references/briefs.md` when launching, `references/verification.md` at G2,
 `references/integration.md` at G3/G4, `references/escalation.md` on failure,
 `references/manifest.md` for task state, `references/reports.md` for the
-structured report contract, and `references/tools.md` for the command map.
-`references/performance.md` is design notes, not a runtime reference.
+structured report contract, `references/pipeline.md` for the deterministic loop,
+and `references/tools.md` for the command map. `references/performance.md` is
+design notes, not a runtime reference. Do not load every reference up front; load
+only the file for the phase you are in.
 
 Run the mechanical loop through `pipeline.py` (`run-unit` or `run-task`). The
 pipeline owns the worktree, worker launch, report ingest, review, failure
-forwarding, gates and merge; see `references/pipeline.md`. Use the manual flow in
-this file for planning, exceptions and anything the pipeline stops on.
+forwarding, gates and merge; see `references/pipeline.md`. Start it as a
+background shell and end the turn; the harness wakes you when it exits. Use the
+manual flow in this file for planning, exceptions and anything the pipeline stops
+on.
 
 Keep the orchestrator context small: read only the manifest, reports, briefs,
 references and instruction files. Send source reads, diffs, screenshots and log
@@ -342,7 +346,7 @@ Detailed G3/G4 procedure: `references/integration.md`.
   - No-op units, follow-ups from out-of-scope findings and behavior changes left
     without tests.
   - Retained blocked worktrees and why; open issues and the next step.
-  - Spend, blockers and follow-ups.
+  - Spend from `task.py usage` (real tokens and cost), blockers and follow-ups.
 - Do not paste raw subagent transcripts.
 
 ## Hard rules

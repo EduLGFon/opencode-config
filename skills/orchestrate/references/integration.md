@@ -5,6 +5,11 @@ This file is the detailed procedure behind `SKILL.md` §7.
 
 ## 1. Serial integration
 
+`integrate.py` performs this section in one call: premerge gate, serial lock,
+clean-target re-check, rebase, range-diff, post-rebase checks, merge, merge-scope
+verification and post-merge smoke. It never resolves a conflict. The manual
+sequence below is the contract it enforces.
+
 Run exactly one of these at a time:
 
 ```text

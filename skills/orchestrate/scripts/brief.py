@@ -223,7 +223,8 @@ def report_contract(ctx: dict) -> str:
     lines.extend(
         (
             "- Use severities blocker, major, minor, nit; cap minor and nit findings at 5 each.",
-            "- Never include secrets, tokens, customer data or .env content; redact sensitive output.",
+            "- Leave usage zero; the orchestrator or pipeline records real session tokens.",
+        "- Never include secrets, tokens, customer data or .env content; redact sensitive output.",
         )
     )
     return "\n".join(lines)
@@ -354,7 +355,7 @@ def render_reviewer(ctx: dict) -> str:
         f"Base SHA: {ctx['base']}",
         f"Reviewed SHA: {ctx['worker_sha']}",
         f"Branch: {ctx['branch'] or '(branch not recorded)'}",
-        f"Session: {ctx['session'] or '(not recorded)'}",
+        f"Worker session: {ctx['session'] or '(not recorded)'}",
         f"Implementer model: {ctx['model']}",
         f"Implementer family: {ctx['family']}",
         f"Model policy: {ctx['policy']}",

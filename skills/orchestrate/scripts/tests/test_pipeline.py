@@ -1,0 +1,478 @@
+#!/usr/bin/env python3
+"""Tests for scripts/pipeline.py with fake sessions and a fake integrator."""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import pipeline  # noqa: E402
+import tasklib  # noqa: E402
+
+SHA = "a" * 40
+SHA2 = "b" * 40
+MERGE = "c" * 40
+FENCE = chr(96) * 3
+
+
+def worker_report(status: str = "DONE", sha: str = SHA, exit_code: int = 0) -> dict:
+    return {
+        "version": 1,
+        "unit": "u1",
+        "role": "worker",
+        "status": status,
+        "sha": sha,
+        "files": ["src/x.py"],
+        "commands": [{"cmd": "test", "exit": exit_code}],
+        "acceptance": [{"criterion": "works", "evidence": "ok", "pass": exit_code == 0}],
+        "findings": [],
+        "notes": status.lower(),
+    }
+
+
+def reviewer_report(status: str = "PASS", findings: list | None = None, exit_code: int = 0) -> dict:
+    return {
+        "version": 1,
+        "unit": "u1",
+        "role": "reviewer",
+        "status": status,
+        "sha": None,
+        "files": [],
+        "commands": [{"cmd": "test", "exit": exit_code}],
+        "acceptance": [{"criterion": "works", "evidence": "ok", "pass": exit_code == 0}],
+        "findings": findings or [],
+        "family": "placeholder",
+        "notes": "",
+    }
+
+
+class ScriptedApi:
+    def __init__(self, workers: list[dict], reviewers: list[dict]) -> None:
+        self.workers = list(workers)
+        self.reviewers = list(reviewers)
+        self.sessions: dict[str, dict] = {}
+        self.prompts: list[tuple[str, str]] = []
+        self.switches: list[tuple[str, str]] = []
+        self.worker_sha: str | None = None
+        self.launched_reviewers = 0
+        self.counter = 0
+
+    def create_session(self, *, agent, model, directory, title, parent=None, permissions=None):
+        self.counter += 1
+        session = f"ses_{self.counter}"
+        self.sessions[session] = {
+            "id": session,
+            "agent": agent,
+            "model": model,
+            "directory": str(directory),
+            "text": "",
+        }
+        return {"id": session}
+
+    def prompt(self, session: str, text: str) -> None:
+        info = self.sessions[session]
+        self.prompts.append((session, text))
+        if info["agent"] == "worker":
+            report = copy.deepcopy(self.workers.pop(0))
+            self.worker_sha = report.get("sha")
+        else:
+            self.launched_reviewers += 1
+            report = copy.deepcopy(self.reviewers.pop(0))
+            report["sha"] = self.worker_sha
+            report["family"] = tasklib.model_family(info["model"]) or report["family"]
+        info["text"] = FENCE + "json\n" + json.dumps(report) + "\n" + FENCE
+
+    def wait(self, session: str) -> None:
+        return None
+
+    def last_assistant_text(self, session: str) -> str:
+        return self.sessions[session]["text"]
+
+    def usage(self, session: str) -> dict:
+        info = self.sessions[session]
+        return {
+            "tokens_in": 100,
+            "tokens_out": 50,
+            "reasoning": 5,
+            "cache_read": 0,
+            "cache_write": 0,
+            "cost_usd": 0.0,
+            "model": info["model"],
+        }
+
+    def switch_model(self, session: str, model: str) -> None:
+        self.switches.append((session, model))
+        self.sessions[session]["model"] = model
+
+    def interrupt(self, session: str) -> None:
+        return None
+
+
+class FakeIntegrator:
+    def __init__(self, store, task: str, uid: str) -> None:
+        self.store = store
+        self.task = task
+        self.uid = uid
+        self.calls = 0
+
+    def run(self) -> dict:
+        self.calls += 1
+
+        def record(manifest: dict) -> None:
+            unit = manifest["units"][self.uid]
+            unit["state"] = "merged"
+            unit["merge_sha"] = MERGE
+            manifest.setdefault("target", {})["final_sha"] = MERGE
+
+        self.store.update(record)
+        return {"ok": True, "merged": True, "merge_sha": MERGE}
+
+
+class PipelineTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="pipeline-", dir="/tmp/opencode"))
+        self.old_root = tasklib.ROOT
+        tasklib.ROOT = self.root
+        self.addCleanup(self._cleanup)
+        self.brief_path = self.root / "brief.md"
+        self.brief_path.write_text("brief\n")
+        self.integrators: list[FakeIntegrator] = []
+
+    def _cleanup(self) -> None:
+        tasklib.ROOT = self.old_root
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def make_manifest(self, *, units: dict | None = None) -> None:
+        manifest = tasklib.new_manifest("demo", str(self.root / "repo"), "main", start_sha=SHA)
+        if units is None:
+            units = {
+                "u1": tasklib.unit_template(
+                    "u1",
+                    "change x",
+                    ["src/x.py"],
+                    state="planned",
+                    model="opencode/beam-contributor#low",
+                    implementer_family="beam",
+                    acceptance=["true"],
+                )
+            }
+        manifest["units"] = units
+        tasklib.save("demo", manifest)
+
+    def build(self, api: ScriptedApi, *, max_rounds: int = 3) -> pipeline.Pipeline:
+        def worktree_builder(store, task, uid):
+            def record(manifest):
+                unit = manifest["units"][uid]
+                unit["worktree"] = str(self.root / "wt" / uid)
+                unit["branch"] = f"orch/demo/{uid}"
+                unit["base_sha"] = SHA
+                unit["state"] = "ready"
+
+            store.update(record)
+            return store.load()["units"][uid]
+
+        def brief_builder(task, uid, role, model, family):
+            path = self.root / f"{uid}.{role}.md"
+            path.write_text(f"{role} brief for {uid}\n")
+            return path
+
+        def integrator_factory(task, uid, store):
+            instance = FakeIntegrator(store, task, uid)
+            self.integrators.append(instance)
+            return instance
+
+        return pipeline.Pipeline(
+            "demo",
+            api=api,
+            worktree_builder=worktree_builder,
+            brief_builder=brief_builder,
+            gate_runner=lambda task, uid: (True, ""),
+            integrator_factory=integrator_factory,
+            owner_gate=lambda task: (True, ""),
+            max_rounds=max_rounds,
+            lock=False,
+        )
+
+    def test_happy_path_merges_and_keeps_worker_session(self) -> None:
+        self.make_manifest()
+        api = ScriptedApi([worker_report()], [reviewer_report()])
+        result = self.build(api).run_unit("u1")
+        self.assertEqual(result["action"], "merged", result)
+        manifest = tasklib.load("demo")
+        unit = manifest["units"]["u1"]
+        self.assertEqual(unit["state"], "merged")
+        self.assertEqual(unit["merge_sha"], MERGE)
+        self.assertTrue(unit["session"].startswith("ses_"))
+        self.assertEqual(len(unit["reviewer_sessions"]), 1)
+        self.assertNotEqual(unit["session"], unit["reviewer_sessions"][0])
+        self.assertEqual(len(manifest["calls"]), 2)
+        self.assertTrue(all(call["tokens_in"] == 100 for call in manifest["calls"]))
+
+    def test_blocked_worker_stops_without_review(self) -> None:
+        self.make_manifest()
+        api = ScriptedApi([worker_report("BLOCKED", exit_code=1)], [])
+        result = self.build(api).run_unit("u1")
+        self.assertEqual(result["action"], "blocked")
+        self.assertEqual(tasklib.load("demo")["units"]["u1"]["state"], "blocked")
+        self.assertEqual(len(api.prompts), 1)
+
+    def test_noop_worker_does_not_review_or_merge(self) -> None:
+        self.make_manifest()
+        api = ScriptedApi([worker_report("NO-OP")], [])
+        result = self.build(api).run_unit("u1")
+        self.assertEqual(result["action"], "noop")
+        self.assertEqual(tasklib.load("demo")["units"]["u1"]["state"], "noop")
+        self.assertEqual(len(api.prompts), 1)
+
+    def test_review_failure_is_forwarded_to_same_worker(self) -> None:
+        self.make_manifest()
+        finding = {
+            "severity": "major",
+            "file": "src/x.py",
+            "line": 4,
+            "message": "wrong result",
+        }
+        api = ScriptedApi(
+            [worker_report(), worker_report(sha=SHA2)],
+            [reviewer_report("FAIL", findings=[finding], exit_code=1), reviewer_report()],
+        )
+        result = self.build(api).run_unit("u1")
+        self.assertEqual(result["action"], "merged", result)
+        worker_prompts = [text for _session, text in api.prompts if "Findings:" in text]
+        self.assertTrue(any("wrong result" in text for text in worker_prompts))
+        manifest = tasklib.load("demo")
+        self.assertEqual(manifest["units"]["u1"]["attempts"], 2)
+        self.assertEqual(len(manifest["units"]["u1"]["reviewer_sessions"]), 2)
+        self.assertEqual(manifest["units"]["u1"]["worker_sha"], SHA2)
+
+    def test_worker_blocked_after_fix_stops_review(self) -> None:
+        self.make_manifest()
+        finding = {
+            "severity": "major",
+            "file": "src/x.py",
+            "line": 4,
+            "message": "wrong result",
+        }
+        api = ScriptedApi(
+            [worker_report(), worker_report("BLOCKED", sha=SHA2, exit_code=1)],
+            [reviewer_report("FAIL", findings=[finding], exit_code=1)],
+        )
+        result = self.build(api).run_unit("u1")
+        self.assertEqual(result["action"], "blocked")
+        self.assertEqual(tasklib.load("demo")["units"]["u1"]["state"], "blocked")
+        self.assertEqual(api.launched_reviewers, 1)
+
+    def test_risk_unit_needs_two_independent_families(self) -> None:
+        unit = tasklib.unit_template(
+            "u1",
+            "security change",
+            ["src/x.py"],
+            state="planned",
+            risk="security",
+            model="opencode/beam-contributor#low",
+            implementer_family="beam",
+            acceptance=["true"],
+        )
+        self.make_manifest(units={"u1": unit})
+        api = ScriptedApi([worker_report()], [reviewer_report(), reviewer_report()])
+        result = self.build(api).run_unit("u1")
+        self.assertEqual(result["action"], "merged", result)
+        manifest = tasklib.load("demo")
+        families = [
+            verdict["family"] for verdict in manifest["units"]["u1"]["reviewer_verdicts"]
+        ]
+        self.assertEqual(len(families), 2)
+        self.assertEqual(len(set(families)), 2)
+        self.assertNotIn("beam", families)
+
+    def test_missing_report_blocks_and_records_error(self) -> None:
+        self.make_manifest()
+
+        class NoReport(ScriptedApi):
+            def prompt(self, session: str, text: str) -> None:
+                self.prompts.append((session, text))
+                self.sessions[session]["text"] = "I forgot the report."
+
+        api = NoReport([], [])
+        result = self.build(api).run_unit("u1")
+        self.assertEqual(result["action"], "blocked")
+        manifest = tasklib.load("demo")
+        self.assertTrue(any(call.get("error") for call in manifest["calls"]))
+        self.assertEqual(manifest["units"]["u1"]["state"], "blocked")
+
+    def test_unapproved_tier2_model_stops_before_launch(self) -> None:
+        unit = tasklib.unit_template(
+            "u1",
+            "paid change",
+            ["src/x.py"],
+            state="planned",
+            model="opencode-go/deepseek-v4.1-flash#low",
+            implementer_family="deepseek",
+            acceptance=["true"],
+        )
+        self.make_manifest(units={"u1": unit})
+        api = ScriptedApi([worker_report()], [reviewer_report()])
+        result = self.build(api).run_unit("u1")
+        self.assertEqual(result["action"], "blocked")
+        self.assertIn("approval", result["error"])
+        self.assertEqual(api.prompts, [])
+
+    def test_run_task_waits_for_dependency(self) -> None:
+        units = {
+            "u1": tasklib.unit_template(
+                "u1", "first", ["src/a.py"], state="planned",
+                model="opencode/beam-contributor#low", implementer_family="beam",
+                acceptance=["true"],
+            ),
+            "u2": tasklib.unit_template(
+                "u2", "second", ["src/b.py"], state="planned",
+                model="opencode/beam-contributor#low", implementer_family="beam",
+                acceptance=["true"], depends_on=["u1"],
+            ),
+        }
+        self.make_manifest(units=units)
+        api = ScriptedApi(
+            [worker_report(sha=SHA), worker_report(sha=SHA2)],
+            [reviewer_report(), reviewer_report()],
+        )
+        result = self.build(api).run_task(max_concurrency=2)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["units"]["u1"]["action"], "merged")
+        self.assertEqual(result["units"]["u2"]["action"], "merged")
+        manifest = tasklib.load("demo")
+        self.assertEqual(manifest["units"]["u2"]["state"], "merged")
+
+    def test_default_worktree_builder_records_and_creates(self) -> None:
+        repo = self.root / "repo"
+        repo.mkdir()
+        import subprocess
+
+        def git(*args):
+            return subprocess.run(
+                ["git", "-C", str(repo), *args], text=True, capture_output=True, check=False
+            )
+
+        self.assertEqual(git("init", "-b", "main").returncode, 0)
+        self.assertEqual(git("config", "user.email", "test@example.com").returncode, 0)
+        self.assertEqual(git("config", "user.name", "Test").returncode, 0)
+        (repo / "a.txt").write_text("a\n")
+        self.assertEqual(git("add", ".").returncode, 0)
+        self.assertEqual(git("commit", "-m", "base").returncode, 0)
+        base = git("rev-parse", "HEAD").stdout.strip()
+        manifest = tasklib.new_manifest("demo", str(repo), "main", start_sha=base)
+        manifest["units"]["u1"] = tasklib.unit_template(
+            "u1", "x", ["a.txt"], state="planned"
+        )
+        tasklib.save("demo", manifest)
+        store = pipeline.ManifestStore("demo")
+        unit = pipeline.default_worktree_builder(store, "demo", "u1")
+        self.assertTrue(Path(unit["worktree"]).is_dir())
+        self.assertTrue(unit["branch"].startswith("orch/demo/u1-"))
+        self.assertEqual(unit["base_sha"], base)
+        self.assertEqual(unit["state"], "ready")
+        self.assertEqual(git("worktree", "list").returncode, 0)
+
+    def test_run_task_blocks_dependents_of_a_blocked_unit(self) -> None:
+        units = {
+            "u1": tasklib.unit_template(
+                "u1", "first", ["src/a.py"], state="planned",
+                model="opencode/beam-contributor#low", implementer_family="beam",
+                acceptance=["true"],
+            ),
+            "u2": tasklib.unit_template(
+                "u2", "second", ["src/b.py"], state="planned",
+                model="opencode/beam-contributor#low", implementer_family="beam",
+                acceptance=["true"], depends_on=["u1"],
+            ),
+        }
+        self.make_manifest(units=units)
+        api = ScriptedApi([worker_report("BLOCKED", exit_code=1)], [])
+        result = self.build(api).run_task(max_concurrency=2)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["units"]["u1"]["action"], "blocked")
+        self.assertEqual(result["units"]["u2"]["action"], "blocked")
+        manifest = tasklib.load("demo")
+        self.assertEqual(manifest["units"]["u2"]["state"], "blocked")
+        self.assertEqual(manifest["units"]["u2"]["note"], "dependency not merged")
+
+    def test_resume_adopts_an_idle_active_worker(self) -> None:
+        self.make_manifest()
+        manifest = tasklib.load("demo")
+        unit = manifest["units"]["u1"]
+        unit["state"] = "running"
+        unit["worktree"] = str(self.root / "wt" / "u1")
+        unit["branch"] = "orch/demo/u1"
+        unit["base_sha"] = SHA
+        unit["session"] = "ses_existing"
+        tasklib.save("demo", manifest)
+        api = ScriptedApi([], [reviewer_report()])
+        api.sessions["ses_existing"] = {
+            "id": "ses_existing",
+            "agent": "worker",
+            "model": "opencode/beam-contributor#low",
+            "directory": unit["worktree"],
+            "text": FENCE + "json\n" + json.dumps(worker_report()) + "\n" + FENCE,
+        }
+        api.worker_sha = SHA
+        result = self.build(api).run_unit("u1", resume=True)
+        self.assertEqual(result["action"], "merged", result)
+        manifest = tasklib.load("demo")
+        self.assertEqual(manifest["units"]["u1"]["worker_sha"], SHA)
+
+    def test_budget_and_paid_caps_stop_launches(self) -> None:
+        manifest = tasklib.new_manifest("demo", str(self.root / "repo"), "main", start_sha=SHA)
+        manifest["budget"] = {"limit_usd": 1.0, "spent_usd": 1.0}
+        self.assertIn("budget exceeded", pipeline.check_budget(manifest))
+        manifest["budget"] = {"limit_usd": None, "spent_usd": 0.0}
+        manifest["calls"] = [
+            {"unit": "u1", "role": "worker", "tier": 2},
+            {"unit": "u1", "role": "worker", "tier": 2},
+            {"unit": "u1", "role": "worker", "tier": 2},
+        ]
+        self.assertIn("unit (3)", pipeline.paid_call_caps(manifest, "u1"))
+        manifest["calls"] = [{"unit": "u1", "role": "worker", "tier": 0}]
+        self.assertIsNone(pipeline.paid_call_caps(manifest, "u1"))
+
+    def test_extract_report_uses_last_valid_block(self) -> None:
+        text = (
+            "example\n" + FENCE + "json\n" + json.dumps({"version": 1, "role": "worker"})
+            + "\n" + FENCE + "\nreal\n" + FENCE + "json\n"
+            + json.dumps(worker_report()) + "\n" + FENCE + "\n"
+        )
+        report = pipeline.extract_report(text)
+        self.assertEqual(report["status"], "DONE")
+        self.assertIsNone(pipeline.extract_report("prose only"))
+
+    def test_normalize_model_fixes_provider_by_tier(self) -> None:
+        self.assertEqual(
+            pipeline.normalize_model("opencode/beam-contributor#low"),
+            "opencode-go/beam-contributor#low",
+        )
+        self.assertEqual(
+            pipeline.normalize_model("opencode-go/deepseek-v4.1-flash#high"),
+            "opencode-go/deepseek-v4.1-flash#high",
+        )
+
+    def test_fix_prompt_includes_findings_and_failing_commands(self) -> None:
+        report = reviewer_report(
+            "FAIL",
+            findings=[{"severity": "major", "file": "x.py", "line": 2, "message": "bug"}],
+            exit_code=1,
+        )
+        text = pipeline.fix_prompt(report)
+        self.assertIn("Findings:", text)
+        self.assertIn("x.py:2", text)
+        self.assertIn("Failing commands:", text)
+        self.assertIn("exit 1", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

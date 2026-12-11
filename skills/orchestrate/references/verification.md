@@ -8,6 +8,12 @@ performs sections 1-4 and 6, fails closed, and prints the checks it ran. Run it;
 the rest of this file is the contract it enforces. A green manual review without a
 green `gate.py unit` is not G2.
 
+`pipeline.py run-unit` performs this procedure automatically: launch the worker,
+extract and ingest its report, launch independent reviewers, forward blockers and
+majors to the same worker session, re-review, then run the gate. The manual
+procedure below is the contract it follows and the fallback when the pipeline
+stops.
+
 ## 1. Worker completion
 
 A unit advances only when the worker's first line is `DONE`. `BLOCKED` and `NO-OP`

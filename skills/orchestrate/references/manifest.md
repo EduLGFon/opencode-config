@@ -11,9 +11,12 @@ Humans can read it; scripts parse it. The schema lives in `scripts/tasklib.py`.
 ```text
 task.json            manifest (single source of truth)
 events.jsonl         append-only audit log
+pipeline.json        deterministic pipeline state and events
+pipeline.lock        one pipeline per task
+briefs/              generated briefs, written by brief.py --out
 reports/             structured worker/reviewer/explore/utility reports
-briefs/              generated briefs, when the orchestrator writes them
 evidence/            command logs and captured evidence
+wt/                  pipeline worktrees (one per unit)
 ```
 
 `ORCHESTRATE_ROOT` overrides the root for tests and isolated runs. Never write the
@@ -92,7 +95,9 @@ manifest into the product repository.
 | `budget` | Optional USD ceiling. `spent_usd` is computed from recorded calls and model prices. |
 | `approvals` | Owner decisions with scope: tier 2/3, policy lift, force removal, non-git work. |
 | `contracts` | Shared files and their hashes at task start; a change stops affected units. |
-| `units` | One outcome, one worktree, one writer. `owned_paths` must not overlap. `session` holds the subagent session ID, recorded at launch; without it the unit cannot be supervised. |
+| `units` | One outcome, one worktree, one writer. `owned_paths` must not overlap. `session` holds the worker session ID. `reviewer_sessions` and `pipeline_sessions` hold pipeline-created sessions so they stay supervisable. |
+| `rebased_sha`, `revert_sha` | Pipeline integration trace: the rebased tip merged, and the revert commit when a post-merge smoke failed. |
+| `target.final_sha` | The target tip after the last merge or revert. |
 | `calls` | Every model invocation or resume, free or paid, with outcome and tokens. Outcomes include `DONE`, `BLOCKED`, `NO-OP`, `PASS`, `FAIL`, `error`, `interrupted`, `flaky`, `stalled`. Every rate-limit error must be recorded (via `report`, `task.py call --error` or `task.py rate-limit`) or cooldowns go blind. |
 | `reviewer_verdicts` | One entry per review. PASS counts only for the current worker SHA, a family different from the implementer's, and a distinct family. |
 | `reports` | Relative paths of structured reports; the latest per role is authoritative. |

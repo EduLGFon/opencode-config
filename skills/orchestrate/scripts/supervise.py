@@ -74,11 +74,31 @@ def api(method: str, path: str, params: dict | None = None, data: object = None)
 
 
 def known_sessions(manifest: dict) -> dict[str, str]:
-    """Map session ID to unit ID for every session the task recorded."""
+    """Map session ID to unit ID for every session the task recorded.
+
+    Includes worker sessions, reviewer sessions and every recorded call. Pipeline
+    sessions are roots, so they are task-owned without being in the caller subtree.
+    """
+    known: dict[str, str] = {}
+    for uid, unit in (manifest.get("units") or {}).items():
+        if unit.get("session"):
+            known[unit["session"]] = uid
+        for session in unit.get("reviewer_sessions") or []:
+            known.setdefault(session, uid)
+        for session in unit.get("pipeline_sessions") or []:
+            known.setdefault(session, uid)
+    for call in manifest.get("calls") or []:
+        if call.get("session") and call.get("unit"):
+            known.setdefault(call["session"], call["unit"])
+    return known
+
+
+def pipeline_sessions(manifest: dict) -> set[str]:
+    """Sessions created by pipeline.py; roots are task-owned, not subtree-owned."""
     return {
-        unit["session"]: uid
-        for uid, unit in (manifest.get("units") or {}).items()
-        if unit.get("session")
+        session
+        for unit in (manifest.get("units") or {}).values()
+        for session in (unit.get("pipeline_sessions") or [])
     }
 
 
@@ -543,7 +563,7 @@ def cmd_interrupt(args: argparse.Namespace) -> int:
         session = args.session
     try:
         check_scope(manifest, session, args.allow_foreign)
-        if not args.allow_foreign:
+        if not args.allow_foreign and session not in pipeline_sessions(manifest):
             check_caller(session, args.caller)
     except ValueError as error:
         print(f"ERROR: {error}", file=sys.stderr)
@@ -625,8 +645,9 @@ def cmd_cancel_job(args: argparse.Namespace) -> int:
         )
         return 2
     if not args.allow_foreign and args.caller:
+        pipeline_owned = pipeline_sessions(manifest)
         for ses in (target.get("sessionID"), target.get("childSessionID")):
-            if ses:
+            if ses and ses not in known and ses not in pipeline_owned:
                 try:
                     check_caller(ses, args.caller)
                 except ValueError as error:

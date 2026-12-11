@@ -357,6 +357,33 @@ class TaskCliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Orchestration report", result.stdout)
 
+    def test_cli_usage_reports_tokens(self) -> None:
+        self.assertEqual(
+            self.run_cli("init", "--task", "cli-usage", "--repo", str(self.root), "--ref", "main").returncode,
+            0,
+        )
+        self.assertEqual(
+            self.run_cli(
+                "add-unit", "--task", "cli-usage", "--id", "u1",
+                "--objective", "do it", "--owned", "src/x.py",
+            ).returncode,
+            0,
+        )
+        self.assertEqual(
+            self.run_cli(
+                "call", "--task", "cli-usage", "--unit", "u1", "--role", "worker",
+                "--model", "opencode-go/deepseek-v4.1-flash#low", "--tier", "2",
+                "--outcome", "DONE", "--tokens-in", "1000", "--tokens-out", "500",
+            ).returncode,
+            0,
+        )
+        result = self.run_cli("usage", "--task", "cli-usage")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("tokens in/out: 1000/500", result.stdout)
+        result = self.run_cli("usage", "--task", "cli-usage", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["totals"]["tokens_in"], 1000)
+
     def test_cli_set_unit_worktree_fields(self) -> None:
         self.assertEqual(
             self.run_cli("init", "--task", "cli3", "--repo", str(self.root), "--ref", "main").returncode,
@@ -471,6 +498,25 @@ class TaskLibRateTest(unittest.TestCase):
     def _cleanup(self) -> None:
         tasklib.ROOT = self.old_root
         self.temp.cleanup()
+
+    def test_usage_summary_aggregates_real_tokens(self) -> None:
+        manifest = tasklib.new_manifest("t", str(self.root), "main")
+        manifest["units"]["u1"] = tasklib.unit_template("u1", "x", ["src/a.ts"])
+        tasklib.add_call(
+            manifest, "u1", "worker", "opencode-go/deepseek-v4.1-flash#low", 2,
+            "DONE", tokens_in=1000, tokens_out=500,
+        )
+        tasklib.add_call(
+            manifest, "u1", "reviewer", "opencode/beam-contributor#low", 1,
+            "PASS", tokens_in=2000, tokens_out=100,
+        )
+        data = tasklib.usage_summary(manifest)
+        self.assertEqual(data["totals"]["calls"], 2)
+        self.assertEqual(data["totals"]["tokens_in"], 3000)
+        self.assertEqual(data["totals"]["tokens_out"], 600)
+        self.assertAlmostEqual(data["totals"]["cost_usd"], 0.00045, places=9)
+        self.assertEqual(len(data["units"]), 1)
+        self.assertIn("u1", tasklib.format_usage(data))
 
     def test_free_twins_come_from_models_md(self) -> None:
         twins = tasklib.free_twins()

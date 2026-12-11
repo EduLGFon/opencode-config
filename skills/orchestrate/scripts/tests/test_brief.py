@@ -370,7 +370,7 @@ class BriefTestCase(unittest.TestCase):
         slug = self.make_manifest({"u1": fields})
         code, out, err = self.run_brief(["--task", slug, "--unit", "u1", "--role", "reviewer"])
         self.assertEqual(code, 0, err)
-        self.assertIn("Session: ses_AAA111", out)
+        self.assertIn("Worker session: ses_AAA111", out)
 
 
 if __name__ == "__main__":
