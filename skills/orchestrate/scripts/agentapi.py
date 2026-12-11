@@ -128,6 +128,27 @@ class AgentApi:
             raise ApiError(f"session {session} returned no info")
         return info
 
+    def messages_all(self, session: str, limit: int = 20) -> list[dict]:
+        data = self.call(
+            "get",
+            f"/api/session/{session}/message",
+            params={"limit": str(limit), "order": "desc"},
+        )
+        if isinstance(data, dict):
+            data = data.get("data") or []
+        return data if isinstance(data, list) else []
+
+    def failure(self, session: str) -> dict | None:
+        """Return the session's terminal error, when it failed."""
+        info = self.session(session)
+        if info.get("outcome") != "failed":
+            return None
+        for message in self.messages_all(session):
+            error = message.get("error")
+            if isinstance(error, dict):
+                return error
+        return {"message": "session failed without an error message"}
+
     def messages(self, session: str, limit: int = 100) -> list[dict]:
         data = self.call(
             "get",

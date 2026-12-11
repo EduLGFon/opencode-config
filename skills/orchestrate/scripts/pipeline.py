@@ -42,6 +42,10 @@ class PipelineError(RuntimeError):
     """A stopped pipeline with a human-readable reason."""
 
 
+class ModelUnavailable(PipelineError):
+    """The provider rejected the session's model; try another family."""
+
+
 class ManifestStore:
     """Thread-safe manifest access for one pipeline process."""
 
@@ -369,13 +373,18 @@ class Pipeline:
             if uid:
                 row = states.setdefault(uid, {})
                 row["phase"] = phase
+                if extra.get("session"):
+                    key = "reviewer_session" if phase.startswith("reviewer") else "session"
+                    row[key] = extra["session"]
                 row.update(
                     {
                         key: value
                         for key, value in extra.items()
-                        if key in ("session", "model", "error", "action")
+                        if key in ("model", "error", "action")
                     }
                 )
+                if phase in ("merged", "passed", "noop"):
+                    row["error"] = None
             self.persist()
         tasklib.append_event(self.task, {"type": "pipeline", "unit": uid, "phase": phase, **extra})
 
@@ -439,8 +448,16 @@ class Pipeline:
             raise PipelineError(f"{role} session failed: {error}") from error
 
         if not report:
-            self.record_error(uid, role, model, session_id, "missing structured report")
-            raise PipelineError(f"{role} returned no structured report")
+            failure = None
+            try:
+                failure = self.api.failure(session_id)
+            except agentapi.ApiError:
+                failure = None
+            message = (failure or {}).get("message") or "missing structured report"
+            self.record_error(uid, role, model, session_id, message)
+            if "unavailable" in message.lower():
+                raise ModelUnavailable(f"{model} unavailable: {message}")
+            raise PipelineError(f"{role} returned no structured report: {message}")
         report = dict(report)
         report["unit"] = uid
         report["role"] = role
@@ -481,14 +498,44 @@ class Pipeline:
     def run_worker(self, uid: str) -> dict:
         manifest = self.store.load()
         unit = manifest["units"][uid]
-        model = choose_implementer(manifest, unit)
-        if not model:
-            raise PipelineError("no implementer model available in the active policy")
-        problem = check_model_policy(manifest, model)
-        if problem:
-            raise PipelineError(problem)
-        report = self.launch(uid, "worker", model)
-        return report
+        tried_bases: set[str] = set()
+        tried_families: list[str] = []
+        while True:
+            model = choose_implementer(manifest, unit)
+            if not model:
+                raise PipelineError("no implementer model available in the active policy")
+            problem = check_model_policy(manifest, model)
+            if problem:
+                raise PipelineError(problem)
+            try:
+                return self.launch(uid, "worker", model)
+            except ModelUnavailable as error:
+                tried_bases.add(tasklib.model_base(model))
+                family = tasklib.model_family(model)
+                if family:
+                    tried_families.append(family)
+                self.event(uid, "model_unavailable", model=model, error=str(error))
+                candidates = [
+                    item
+                    for item in tasklib.reviewer_candidates(
+                        None,
+                        (manifest.get("policy") or {}).get("name", "default"),
+                        exclude_families=tried_families,
+                    )
+                    if item["base"] not in tried_bases
+                ]
+                if not candidates:
+                    raise PipelineError("no available implementer model left in the policy")
+                replacement = candidates[0]["model"]
+
+                def record(manifest_mut: dict) -> None:
+                    row = manifest_mut["units"][uid]
+                    row["model"] = replacement
+                    row["implementer_family"] = tasklib.model_family(replacement)
+
+                self.store.update(record)
+                manifest = self.store.load()
+                unit = manifest["units"][uid]
 
     # --------------------------------------------------------------------- review
 
@@ -511,7 +558,11 @@ class Pipeline:
                 raise PipelineError("no independent reviewer family available")
             exclude.append(candidate["family"])
             before = len(tasklib.approved_review_families(unit))
-            report = self.launch(uid, "reviewer", candidate["model"], candidate["family"])
+            try:
+                report = self.launch(uid, "reviewer", candidate["model"], candidate["family"])
+            except ModelUnavailable as error:
+                self.event(uid, "model_unavailable", model=candidate["model"], error=str(error))
+                continue
             if report.get("status") == "PASS":
                 unit = self.store.load()["units"][uid]
                 if len(tasklib.approved_review_families(unit)) <= before:
@@ -575,8 +626,16 @@ class Pipeline:
             self.record_error(uid, "worker", target_model or model, session, str(error))
             raise PipelineError(f"worker resume failed: {error}") from error
         if not next_report:
-            self.record_error(uid, "worker", target_model or model, session, "missing structured report")
-            raise PipelineError("worker resume returned no structured report")
+            failure = None
+            try:
+                failure = self.api.failure(session)
+            except agentapi.ApiError:
+                failure = None
+            message = (failure or {}).get("message") or "missing structured report"
+            self.record_error(uid, "worker", target_model or model, session, message)
+            if "unavailable" in message.lower():
+                raise ModelUnavailable(f"{target_model or model} unavailable: {message}")
+            raise PipelineError(f"worker resume returned no structured report: {message}")
         next_report = dict(next_report)
         next_report["unit"] = uid
         next_report["role"] = "worker"
@@ -613,7 +672,9 @@ class Pipeline:
             self.store.update(block)
             raise PipelineError(str(result.get("error") or "integration failed"))
         if result.get("merged"):
+            self.event(uid, "merged", merge_sha=result.get("merge_sha"))
             return {"action": "merged", **result}
+        self.event(uid, "passed")
         return {"action": "passed", **result}
 
     # --------------------------------------------------------------------- unit
@@ -673,8 +734,14 @@ class Pipeline:
         text = self.api.last_assistant_text(session)
         report = extract_report(text)
         if not report:
-            self.record_error(uid, "worker", unit.get("model"), session, "missing structured report")
-            raise PipelineError("active worker session has no structured report")
+            failure = None
+            try:
+                failure = self.api.failure(session)
+            except agentapi.ApiError:
+                failure = None
+            message = (failure or {}).get("message") or "missing structured report"
+            self.record_error(uid, "worker", unit.get("model"), session, message)
+            raise PipelineError(f"active worker session has no structured report: {message}")
         usage = self.api.usage(session)
         report = dict(report)
         report["unit"] = uid
@@ -702,6 +769,7 @@ class Pipeline:
         if not unit:
             return {"unit": uid, "action": "failed", "error": "unknown unit"}
         if unit.get("state") in TERMINAL_STATES:
+            self.event(uid, unit["state"])
             return {"unit": uid, "action": unit["state"]}
         if unit.get("state") in ACTIVE_STATES:
             if not resume:

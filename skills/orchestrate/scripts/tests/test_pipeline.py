@@ -63,6 +63,7 @@ class ScriptedApi:
         self.switches: list[tuple[str, str]] = []
         self.worker_sha: str | None = None
         self.launched_reviewers = 0
+        self.fail_models: set[str] = set()
         self.counter = 0
 
     def create_session(self, *, agent, model, directory, title, parent=None, permissions=None):
@@ -74,17 +75,31 @@ class ScriptedApi:
             "model": model,
             "directory": str(directory),
             "text": "",
+            "failed": model in self.fail_models,
         }
         return {"id": session}
+
+    def session(self, session: str) -> dict:
+        info = self.sessions[session]
+        return {"id": session, "outcome": "failed" if info.get("failed") else "succeeded"}
+
+    def failure(self, session: str) -> dict | None:
+        if self.sessions[session].get("failed"):
+            return {"message": "Model is unavailable."}
+        return None
 
     def prompt(self, session: str, text: str) -> None:
         info = self.sessions[session]
         self.prompts.append((session, text))
+        if info["agent"] == "reviewer":
+            self.launched_reviewers += 1
+        if info.get("failed"):
+            info["text"] = ""
+            return
         if info["agent"] == "worker":
             report = copy.deepcopy(self.workers.pop(0))
             self.worker_sha = report.get("sha")
         else:
-            self.launched_reviewers += 1
             report = copy.deepcopy(self.reviewers.pop(0))
             report["sha"] = self.worker_sha
             report["family"] = tasklib.model_family(info["model"]) or report["family"]
@@ -269,6 +284,23 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(result["action"], "blocked")
         self.assertEqual(tasklib.load("demo")["units"]["u1"]["state"], "blocked")
         self.assertEqual(api.launched_reviewers, 1)
+
+    def test_unavailable_reviewer_falls_back_to_next_family(self) -> None:
+        self.make_manifest()
+        api = ScriptedApi([worker_report()], [reviewer_report()])
+        api.fail_models = {"opencode/tidepool-alpha-free#low"}
+        result = self.build(api).run_unit("u1")
+        self.assertEqual(result["action"], "merged", result)
+        self.assertGreaterEqual(api.launched_reviewers, 2)
+
+    def test_unavailable_worker_model_falls_back(self) -> None:
+        self.make_manifest()
+        api = ScriptedApi([worker_report()], [reviewer_report()])
+        api.fail_models = {"opencode-go/beam-contributor#low"}
+        result = self.build(api).run_unit("u1")
+        self.assertEqual(result["action"], "merged", result)
+        manifest = tasklib.load("demo")
+        self.assertNotEqual(manifest["units"]["u1"]["model"], "opencode-go/beam-contributor#low")
 
     def test_risk_unit_needs_two_independent_families(self) -> None:
         unit = tasklib.unit_template(
