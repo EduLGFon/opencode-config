@@ -23,6 +23,7 @@ from pathlib import Path
 SKILL_DIR = Path(__file__).resolve().parent.parent
 MODELS_MD = SKILL_DIR / "references" / "models.md"
 SKILL_MD = SKILL_DIR / "SKILL.md"
+AGENTS_DIR = SKILL_DIR.parents[1] / "agents"
 PROVIDERS = {"opencode", "opencode-go"}
 
 
@@ -63,6 +64,43 @@ def reference_rows() -> list[tuple[str, str, str]]:
     return rows
 
 
+def reference_variants() -> dict[tuple[str, str], set[str]]:
+    """Map (provider, model) to the variants listed in references/models.md."""
+    variants: dict[tuple[str, str], set[str]] = {}
+    section = ""
+    row_re = re.compile(r"^\| `([^`]+)` \| [^|]* \| ([^|]+) \|")
+    for line in MODELS_MD.read_text().splitlines():
+        if line.startswith("## "):
+            section = line
+        match = row_re.match(line)
+        if not match:
+            continue
+        provider = expected_provider(section)
+        if not provider:
+            continue
+        variants[(provider, match.group(1))] = {
+            item.strip() for item in match.group(2).split(",") if item.strip()
+        }
+    return variants
+
+
+def agent_model_rows() -> list[tuple[str, str, str, str | None]]:
+    """Read provider, model and variant from each agents/*.md frontmatter."""
+    rows: list[tuple[str, str, str, str | None]] = []
+    if not AGENTS_DIR.is_dir():
+        return rows
+    for path in sorted(AGENTS_DIR.glob("*.md")):
+        match = re.search(r"^model:\s*(\S+)\s*$", path.read_text(), re.MULTILINE)
+        if not match:
+            continue
+        base, _, variant = match.group(1).partition("#")
+        provider, slash, model = base.partition("/")
+        if not slash:
+            provider, model = "opencode", base
+        rows.append((path.name, provider, model, variant or None))
+    return rows
+
+
 def reference_date() -> dt.date | None:
     match = re.search(r"Verified against the live catalog on (\d{4}-\d{2}-\d{2})", MODELS_MD.read_text())
     if not match:
@@ -94,6 +132,24 @@ def main() -> int:
         message = "catalog models missing from references/models.md: " + ", ".join(missing)
         (errors if strict else warnings).append(message)
 
+    variants = reference_variants()
+    agent_rows = agent_model_rows()
+    for name, provider, model, variant in agent_rows:
+        if provider not in PROVIDERS:
+            errors.append(
+                f"{name}: provider `{provider}` is not one of {sorted(PROVIDERS)}"
+            )
+            continue
+        if model not in live.get(provider, set()):
+            errors.append(f"{name}: `{provider}/{model}` is not in the live catalog")
+            continue
+        allowed = variants.get((provider, model))
+        if variant and allowed is not None and variant not in allowed:
+            errors.append(
+                f"{name}: variant `{variant}` is not listed for "
+                f"`{provider}/{model}` in references/models.md"
+            )
+
     verified = reference_date()
     if verified is None:
         warnings.append("references/models.md has no verification date")
@@ -103,7 +159,10 @@ def main() -> int:
             f"({(dt.date.today() - verified).days} days ago); refresh it"
         )
 
-    print(f"checked {len(rows)} model rows on {', '.join(sorted(PROVIDERS))}")
+    print(
+        f"checked {len(rows)} model rows and {len(agent_rows)} agent model(s) "
+        f"on {', '.join(sorted(PROVIDERS))}"
+    )
     for warning in warnings:
         print(f"WARN: {warning}")
     for error in errors:

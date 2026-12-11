@@ -8,7 +8,7 @@ the `subagent` tool has no working-directory parameter.
 Examples:
     brief.py --task demo --unit u1 --role worker
     brief.py --task demo --unit u1 --role reviewer \
-        --model opencode/beam-free#max --implementer-family beam
+        --model opencode-go/beam-contributor#max --implementer-family beam
     brief.py --task demo --unit u1 --role utility \
         --out /tmp/opencode/orchestrate/demo/briefs/u1-utility.md
 """

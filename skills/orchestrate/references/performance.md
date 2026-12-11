@@ -72,7 +72,7 @@ PASS. Use `tasklib.required_reviews` / `approved_review_families` to gate PASS.
 - Exploration, large reads, summarization: free models (`longcat`, `nemotron`,
   `inkling`) at no variant.
 - Utility/mechanical edits (commits, renames, formatting): `big-pickle`,
-  `mimo-v2.6-flash-free`, `beam-free#low`.
+  `mimo-v2.6-flash-free`, `beam-contributor#low`.
 - Implementation: free flash family first; escalate variant, then family, then free twin. A paid tier only with a recorded owner approval.
 - Paid (tier 2/3) only after a recorded owner approval plus a recorded failure or
   when no free different-family reviewer exists.

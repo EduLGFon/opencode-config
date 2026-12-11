@@ -1,7 +1,7 @@
 ---
 description: Reviews a worktree read-only against its acceptance criteria, runs the project checks, and returns a PASS or FAIL verdict with findings.
 mode: subagent
-model: opencode-go/hy4-flash-free#high
+model: opencode/hy4-flash-free#high
 steps: 90
 permissions:
   - action: "*"

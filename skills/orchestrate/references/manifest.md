@@ -59,7 +59,7 @@ manifest into the product repository.
       "reviewed_sha": "def5678",
       "merge_sha": "0123abc",
       "reviewer_verdicts": [
-        {"verdict": "PASS", "family": "beam", "sha": "def5678", "model": "opencode/beam-free#max"}
+        {"verdict": "PASS", "family": "beam", "sha": "def5678", "model": "opencode-go/beam-contributor#max"}
       ],
       "reports": ["reports/u1-worker-20261117T171000Z-01.json"],
       "started_at": "2026-11-17T17:00:00Z",

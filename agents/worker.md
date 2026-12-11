@@ -1,7 +1,7 @@
 ---
 description: Implements exactly one scoped task in a named worktree. Reports files changed, commands run and open issues. Never launches subagents.
 mode: subagent
-model: opencode/beam-free#high
+model: opencode-go/beam-contributor#high
 steps: 120
 permissions:
   - action: "*"

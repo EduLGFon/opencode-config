@@ -1,7 +1,7 @@
 ---
 description: Handles low-effort tasks such as commits, formatting, renames, log reading and one-line doc fixes. Does not implement features.
 mode: subagent
-model: opencode/beam-free#low
+model: opencode-go/beam-contributor#low
 steps: 10
 permissions:
   - action: "*"

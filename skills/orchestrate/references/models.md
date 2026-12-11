@@ -142,6 +142,12 @@ as tier 3.
   On paid models it increases cost.
 - Format: `provider/model#variant`, e.g. `opencode/tidepool-alpha-free#low`,
   `opencode-go/deepseek-v4.1-flash#max`.
+- `auto` and `default` are not runtime variants. An unknown variant is a
+  model-resolution error. `default` is only a capability setting meaning "keep the
+  provider default"; to use the default, omit `#...` entirely.
+- Use explicit variants for predictable spend: `low` for the orchestrator,
+  `high` for workers and reviewers, `low` for utility. Escalate one step on
+  failure instead of starting at `max`.
 
 ## Free twins (quota fallback)
 
