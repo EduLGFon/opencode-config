@@ -145,7 +145,7 @@ export default Plugin.define({
       editor.add({
         name: "supervise_cancel",
         description:
-          "Interrupt one orchestration task session (unit or session id plus reason). The target must be recorded in the task manifest and inside the caller's session subtree; anything else is refused. Never deletes sessions.",
+          "Interrupt one orchestration task session (unit or session id plus reason). The target must be recorded in the task manifest; ordinary sessions must also be inside the caller's session subtree. Pipeline root sessions are task-owned. Anything else is refused. Never deletes sessions.",
         input: {
           type: "object",
           properties: {
