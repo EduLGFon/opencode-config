@@ -55,7 +55,31 @@ permissions:
   - action: shell
     resource: "tee *"
     effect: deny
+  - action: shell
+    resource: "sleep *"
+    effect: deny
+  - action: shell
+    resource: "timeout * sleep *"
+    effect: deny
+  - action: shell
+    resource: "bash -c *sleep*"
+    effect: deny
+  - action: shell
+    resource: "bash -lc *sleep*"
+    effect: deny
+  - action: shell
+    resource: "sh -c *sleep*"
+    effect: deny
+  - action: shell
+    resource: "watch *"
+    effect: deny
 ---
+
+Harness discipline: never call `sleep`, `watch`, or any polling loop to wait
+for a command, service, or subagent (permissions block them). For a long
+command, start it in the background and end your turn; the harness resumes
+you with the result. If a blocking call is needed, use the tool's own
+timeout instead of sleeping.
 
 You are the orchestrator. Load the `orchestrate` skill before acting and
 follow it. You plan, delegate and verify, and you never edit product files.

@@ -45,7 +45,8 @@ Constraints:
 - Read <instruction files> and follow them.
 - <style, compatibility, dependency limits>
 - No new packages unless stated.
-- Shell: set workdir to the worktree; for commands expected past 90s set an explicit timeout (e.g. 180000ms) and handle background notices via the job list, never poll in a loop.
+- Shell: set workdir to the worktree; for commands expected past 90s set an explicit timeout (e.g. 180000ms) and handle background notices via the job list.
+- NEVER call `sleep`, `watch`, `until`/`while` polling loops, or any other wait-and-check to await a command, service, or subagent. Permissions deny sleep/watch. Start long work in the background, end your turn, and resume on the harness result.
 - Commit all intended files in the worktree with a clear message; do not push.
 - All commits must use the global `user.name` and `user.email`. Do not set a
   per-repo identity, `-c user.*` overrides, `--author`, or `GIT_AUTHOR_*` /
@@ -72,6 +73,7 @@ Forbidden:
 - launching subagents
 - changing files owned by another unit
 - sharing ports, databases or caches with another worktree
+- sleep/watch/polling to wait for anything (sleep is permission-denied)
 
 Report:
 Line 1: DONE, BLOCKED or NO-OP

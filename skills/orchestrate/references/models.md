@@ -1,6 +1,6 @@
 # Models, tiers and variants
 
-Verified against the live catalog on 2026-12-05. Model IDs and variants drift.
+Verified against the live catalog on 2026-12-10. Model IDs and variants drift.
 Refresh if this file is older than 14 days, before a large task, or whenever a
 launch fails:
 
@@ -29,7 +29,8 @@ Never retry a dead ID.
 | `tidepool-alpha-free` | tidepool | minimal, low, medium, high, xhigh, max |
 | `deepseek-v4.1-flash-free` | deepseek | low, high, max |
 | `mimo-v2.6-flash-free` | mimo | none |
-| `flint-40b-free` | flint | low, medium, high, xhigh, max |
+| `muse-ember-1.1-free` | muse | minimal, low, medium, high, xhigh, max |
+| `flint-v1.1-free` | flint | none |
 | `nemotron-3.5-super-vl-free` | nemotron | none, minimal, low, medium, high, xhigh |
 | `nemotron-3.5-lightning-free` | nemotron | none |
 | `hy4-flash-free` | hy | none, high |
@@ -37,7 +38,6 @@ Never retry a dead ID.
 | `big-pickle` | big-pickle | none |
 | `seaglass-alpha-free` | seaglass | minimal, low, medium, high, xhigh, max |
 | `subq-savant-1.4-free` | subq | low, high, max |
-| `tinsel-alpha-free` | tinsel | max |
 
 ## Tier 1 — free on `opencode-go`
 
@@ -45,8 +45,6 @@ Never retry a dead ID.
 | --- | --- | --- |
 | `beam-contributor` | beam | low, medium, high, xhigh, max |
 | `iceman-contributor-free` | iceman | none |
-| `muse-spark-1.3-contributor` | muse | minimal, low, medium, high, xhigh |
-| `hy4-flash` | hy | none, high |
 
 ## Tier 2 — paid open models (owner approval required)
 
@@ -73,7 +71,7 @@ available - and only after the approval is recorded.
 
 Reviewer selection: put the implementer's model and family in the reviewer brief,
 then prefer a free model from a different family. A tier-2 reviewer (e.g.
-`muse-spark-1.3-contributor#high` for high-risk units or hard diffs) only after the
+`deepseek-v4.1-flash#high` for high-risk units or hard diffs) only after the
 owner has explicitly said to use tier 2. If the only available reviewer is the
 implementer's family, report BLOCKED instead of running a non-independent review.
 The reviewer agent default is a fallback, not the policy.
@@ -107,7 +105,7 @@ also stay here):
 | Model | Family | Variants | USD per 1M in/out |
 | --- | --- | --- | --- |
 | `hy4` | hy | none, high | 0.834 / 2.501 |
-| `hy4-preview` | hy | none, high | 0.834 / 2.501 |
+| `hy4-flash` | hy | none, high | 0.07 / 0.281 |
 | `longcat-2.5` | longcat | none | 0.30 / 1.20 |
 | `claude-haiku-5-5` | claude | none, low, medium, high, xhigh, max | 0.10 / 0.50 |
 | `deepseek-v4-pro` | deepseek | high, max | 0.66 / 1.98 |
@@ -118,7 +116,6 @@ also stay here):
 | `gpt-5.6-luna` | gpt | none, low, medium, high, xhigh, max | 0.20 / 1.20 |
 | `gpt-6-luna` | gpt | none, low, medium, high, xhigh, max | 0.10 / 0.50 |
 | `grok-4.7` | grok | low, medium, high, xhigh | 2.00 / 6.00 |
-| `hy3` | hy | none, low, high | 0.14 / 0.58 |
 | `kimi-k3` | kimi | max | 3.00 / 15.00 |
 | `kimi-k3.1-pro` | kimi | low, high, max | 2.00 / 10.00 |
 | `mimo-v2.6-pro` | mimo | none | 0.435 / 0.87 |
@@ -126,6 +123,7 @@ also stay here):
 | `minimax-m3.1-flash` | minimax | low, medium, high, xhigh, max | 0.15 / 0.60 |
 | `minimax-m4` | minimax | low, medium, high, xhigh, max | 0.80 / 3.10 |
 | `muse-spark-1.2-contributor` | muse | minimal, low, medium, high, xhigh | 0.10 / 0.20 |
+| `muse-spark-1.3-contributor` | muse | minimal, low, medium, high, xhigh | 0.10 / 0.20 |
 | `qwen3.7-plus` | qwen | none, high, max | 0.40 / 1.60 |
 | `qwen3.8-max` | qwen | none, low, medium, xhigh | 2.00 / 6.00 |
 | `qwen4-max` | qwen | none, low, high, xhigh | 1.50 / 4.50 |
@@ -179,8 +177,8 @@ Free-tier models have shared quotas. Rules for the orchestrator:
 
 | Task | First choice | Review with |
 | --- | --- | --- |
-| Code edits, features, fixes | `deepseek-v4.1-flash-free`, `flint-40b-free`, `tidepool-alpha-free` | different family: beam vs deepseek vs glm vs muse |
-| Architecture, design, hard debugging | `beam-contributor#max`, `deepseek-v4.1-flash-free#max`, then tier 2 only with owner approval | `muse-spark-1.3-contributor#high` only with owner approval |
+| Code edits, features, fixes | `deepseek-v4.1-flash-free`, `flint-v1.1-free`, `tidepool-alpha-free` | different family: beam vs deepseek vs flint vs muse |
+| Architecture, design, hard debugging | `beam-contributor#max`, `deepseek-v4.1-flash-free#max`, then tier 2 only with owner approval | tier-2 `deepseek-v4.1-flash#high` only with owner approval |
 | Exploration, large reads, summarization | `nemotron-3.5-super-vl-free`, `tidepool-alpha-free#low`, `hy4-flash-free` | n/a (read-only) |
 | Low-effort: commits, renames, logs, one-line docs | `big-pickle`, `mimo-v2.6-flash-free`, `tidepool-alpha-free#low` | none |
 | Multimodal or screenshot inspection | `nemotron-3.5-super-vl-free` | n/a |
