@@ -451,6 +451,7 @@ class Pipeline:
                 path = self.brief_builder(self.task, uid, role, model, family)
             prompt = (
                 f"Read {path} and follow it exactly. Worktree: {unit['worktree']}. "
+                f"You are running as {model} (model family {family or tasklib.model_family(model)}). "
                 "Reply with the structured JSON report as the last thing in your response."
             )
             self.api.prompt(session_id, prompt)
@@ -459,8 +460,12 @@ class Pipeline:
             report = extract_report(text)
             usage = self.api.usage(session_id)
         except (agentapi.ApiError, OSError) as error:
-            self.record_error(uid, role, model, session_id, str(error))
-            raise PipelineError(f"{role} session failed: {error}") from error
+            message = str(error)
+            self.record_error(uid, role, model, session_id, message)
+            lowered = message.lower()
+            if any(token in lowered for token in ("unavailable", "usage limit", "quota", "rate limit", "429", "resource_exhausted")):
+                raise ModelUnavailable(f"{model} unavailable: {message}") from error
+            raise PipelineError(f"{role} session failed: {message}") from error
 
         if not report:
             failure = None
@@ -470,7 +475,8 @@ class Pipeline:
                 failure = None
             message = (failure or {}).get("message") or "missing structured report"
             self.record_error(uid, role, model, session_id, message)
-            if "unavailable" in message.lower():
+            lowered = message.lower()
+            if any(token in lowered for token in ("unavailable", "usage limit", "quota", "rate limit", "429", "resource_exhausted")):
                 raise ModelUnavailable(f"{model} unavailable: {message}")
             raise PipelineError(f"{role} returned no structured report: {message}")
         report = dict(report)
@@ -489,7 +495,7 @@ class Pipeline:
         }
         report["model"] = usage.get("model") or model
         report["tier"] = tier_for(report["model"])
-        report["family"] = report.get("family") or tasklib.model_family(report["model"])
+        report["family"] = tasklib.model_family(report["model"]) or report.get("family")
         self.store.ingest(report)
         return report
 
@@ -824,7 +830,7 @@ class Pipeline:
             if self.cleanup and unit.get("state") == "merged":
                 result["cleanup"] = self.cleanup_worktree(uid)
             return result
-        if unit.get("state") in ACTIVE_STATES:
+        if unit.get("state") in ("ready", "running"):
             if not resume:
                 return {
                     "unit": uid,
@@ -846,7 +852,7 @@ class Pipeline:
         try:
             if unit.get("state") == "passed":
                 return {"unit": uid, **self.integrate(uid)}
-            if unit.get("state") == "review_ready":
+            if unit.get("state") in ("review_ready", "reviewing"):
                 return {"unit": uid, **self.drive_reviews(uid)}
             if unit.get("state") == "changes_requested":
                 reports = tasklib.latest_reports(self.task, unit)
@@ -898,7 +904,7 @@ class Pipeline:
                 ready: list[str] = []
                 for uid in sorted(pending):
                     unit = units[uid]
-                    if unit.get("state") in ACTIVE_STATES and not resume:
+                    if unit.get("state") in ("ready", "running") and not resume:
                         return {
                             "task": self.task,
                             "ok": False,

@@ -254,3 +254,13 @@ preflight and before any task that changes models.
 - Never edit the manifest by hand to make a gate pass. Fix the evidence or mark the
   unit blocked.
 - Never store secrets, tokens or customer data in a manifest, report or brief.
+
+## Reliability notes (pipeline and task CLI)
+
+- Session waits use the experimental wait endpoint with a 15 s timeout, then bounded `/api/session/active` and session outcome checks. Do not reintroduce unbounded `api/event` streams: they miss already-emitted `session.idle` events and hang.
+- Treat provider errors containing `unavailable`, `usage limit`, `quota`, `rate limit`, `429` or `resource_exhausted` as `ModelUnavailable` so worker, reviewer and utility launches fall back within the active model policy.
+- Derive reviewer independence from the session model family (`tasklib.model_family(model)`), not from the family field an agent writes in its report.
+- `task.py --acceptance` takes one shell command per flag and preserves commas. Use `task.py set-unit --acceptance CMD` to correct a command and `--owned PATH` to extend scope for a follow-up fix. Commands run at the repo root, so prefix app commands with `cd app && ...`.
+- A DONE report must list only final passing commands. Do not include pre-fix diagnostic commands with exit 1 in `commands`; acceptance requires every listed command to exit 0.
+- `pipeline.py` resumes `review_ready`, `reviewing`, `changes_requested` and `passed` states without `--resume`; only `ready` and `running` with a live worker session need `--resume`.
+- Validation and diff-scope checks ignore paths owned by terminal units, so post-merge follow-up fixes can touch a previously merged unit's files.

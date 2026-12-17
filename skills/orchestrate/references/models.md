@@ -1,6 +1,6 @@
 # Models, tiers and variants
 
-Verified against the live catalog on 2026-12-10. Model IDs and variants drift.
+Verified against the live catalog on 2026-12-17. Model IDs and variants drift.
 Refresh if this file is older than 14 days, before a large task, or whenever a
 launch fails:
 
@@ -36,7 +36,6 @@ Never retry a dead ID.
 | `hy4-flash-free` | hy | none, high |
 | `iceman-free` | iceman | none |
 | `big-pickle` | big-pickle | none |
-| `seaglass-alpha-free` | seaglass | minimal, low, medium, high, xhigh, max |
 | `subq-savant-1.4-free` | subq | low, high, max |
 
 ## Tier 1 - free on `opencode-go`
@@ -119,11 +118,11 @@ also stay here):
 | `kimi-k3` | kimi | max | 3.00 / 15.00 |
 | `kimi-k3.1-pro` | kimi | low, high, max | 2.00 / 10.00 |
 | `mimo-v2.6-pro` | mimo | none | 0.435 / 0.87 |
+| `muse-ember-1.1` | muse | minimal, low, medium, high, xhigh, max | 0.07 / 0.35 |
+| `deepseek-v4.1-flash-fast` | deepseek | low, high, max | 0.30 / 1.20 |
 | `minimax-m3` | minimax | none, thinking | 0.30 / 1.20 |
 | `minimax-m3.1-flash` | minimax | low, medium, high, xhigh, max | 0.15 / 0.60 |
 | `minimax-m4` | minimax | low, medium, high, xhigh, max | 0.80 / 3.10 |
-| `muse-spark-1.2-contributor` | muse | minimal, low, medium, high, xhigh | 0.10 / 0.20 |
-| `muse-spark-1.3-contributor` | muse | minimal, low, medium, high, xhigh | 0.10 / 0.20 |
 | `qwen3.7-plus` | qwen | none, high, max | 0.40 / 1.60 |
 | `qwen3.8-max` | qwen | none, low, medium, xhigh | 2.00 / 6.00 |
 | `qwen4-max` | qwen | none, low, high, xhigh | 1.50 / 4.50 |

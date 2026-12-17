@@ -229,7 +229,7 @@ def approved_review_families(unit: dict) -> list[str]:
     worker_sha = unit.get("worker_sha")
     families: list[str] = []
     for verdict in unit.get("reviewer_verdicts", []):
-        family = verdict.get("family")
+        family = model_family(verdict.get("model")) or verdict.get("family")
         if verdict.get("verdict") != "PASS" or not family:
             continue
         if implementer and family == implementer:
@@ -676,6 +676,8 @@ def validate_manifest(manifest: dict) -> tuple[list[str], list[str]]:
     ids = list(units)
     for index, left in enumerate(ids):
         for right in ids[index + 1 :]:
+            if units[left].get("state") in TERMINAL_STATES or units[right].get("state") in TERMINAL_STATES:
+                continue
             for lpath in units[left].get("owned_paths", []):
                 for rpath in units[right].get("owned_paths", []):
                     if path_overlap(lpath, rpath):

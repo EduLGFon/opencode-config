@@ -69,7 +69,7 @@ def cmd_add_unit(args: argparse.Namespace) -> int:
         branch=args.branch,
         base_sha=args.base_sha,
         contracts=split_list(args.contract),
-        acceptance=split_list(args.acceptance),
+        acceptance=list(args.acceptance or []),
         context=args.context or "",
         resource_isolation=args.resource_isolation or "",
         implementer_family=args.implementer_family,
@@ -108,6 +108,10 @@ def cmd_set_unit(args: argparse.Namespace) -> int:
         "attempts": args.attempts,
         "implementer_family": args.implementer_family,
     }
+    if args.acceptance:
+        scalar["acceptance"] = list(args.acceptance)
+    if args.owned:
+        scalar["owned_paths"] = split_list(args.owned)
     for key, value in scalar.items():
         if value is not None:
             unit[key] = value
@@ -340,6 +344,8 @@ def build_parser() -> argparse.ArgumentParser:
     set_unit.add_argument("--reviewed-sha")
     set_unit.add_argument("--merge-sha")
     set_unit.add_argument("--note")
+    set_unit.add_argument("--acceptance", action="append")
+    set_unit.add_argument("--owned", action="append")
     set_unit.add_argument("--attempts", type=int)
     set_unit.add_argument("--implementer-family")
     set_unit.add_argument("--follow-up", action="append")

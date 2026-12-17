@@ -163,27 +163,35 @@ class AgentApi:
                 proc.kill()
 
     def wait(self, session: str) -> None:
-        """Block until the session is idle; no polling."""
+        """Block until the session is idle using the wait endpoint or bounded status checks."""
+        import time
+
         try:
             self.call(
                 "post",
                 f"/api/experimental/session/{session}/wait",
-                timeout=None,
+                timeout=15,
             )
             return
         except ApiError as error:
             # The wait endpoint is experimental. Confirm the session exists, then
-            # fall back to the session.idle event stream.
+            # fall back to bounded status checks (the event stream can miss idle).
             try:
                 self.session(session)
             except ApiError:
                 raise error
-            try:
-                self.wait_event(session)
-            except (ApiError, OSError) as fallback:
-                raise ApiError(
-                    f"wait failed ({error}); event fallback failed ({fallback})"
-                ) from fallback
+            deadline = time.monotonic() + 3600
+            while time.monotonic() < deadline:
+                active = self.call("get", "/api/session/active")
+                if not isinstance(active, dict) or session not in active:
+                    return
+                info = self.session(session)
+                if info.get("outcome") in ("succeeded", "failed", "cancelled"):
+                    return
+                time.sleep(3)
+            raise ApiError(
+                f"wait failed ({error}); session still active after timeout"
+            )
 
     def session(self, session: str) -> dict:
         info = self.call("get", f"/api/session/{session}")
@@ -236,7 +244,7 @@ class AgentApi:
             if text:
                 texts.append(text)
         for text in texts:
-            if "\"role\"" in text and "json" in text:
+            if "\"role\"" in text:
                 return text
         return texts[0] if texts else ""
 

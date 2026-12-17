@@ -216,7 +216,7 @@ def counted_verdicts(unit: dict) -> list[tuple[str, object]]:
     for verdict in verdicts(unit):
         if verdict.get("verdict") != "PASS":
             continue
-        family = verdict.get("family")
+        family = tasklib.model_family(verdict.get("model")) or verdict.get("family")
         if not family:
             continue
         if implementer and family == implementer:
@@ -237,7 +237,7 @@ def verdict_summary(unit: dict) -> tuple[list[str], list[str], list[str]]:
     for verdict in verdicts(unit):
         if verdict.get("verdict") != "PASS":
             continue
-        family = verdict.get("family")
+        family = tasklib.model_family(verdict.get("model")) or verdict.get("family")
         if not family:
             continue
         if implementer and family == implementer:
@@ -420,6 +420,8 @@ def g2_checks(manifest: dict, slug: str, uid: str) -> tuple[list[dict], list[str
                 other_units: dict[str, list[str]] = {}
                 for other_uid, other in manifest.get("units", {}).items():
                     if other_uid == uid or not isinstance(other, dict):
+                        continue
+                    if other.get("state") in tasklib.TERMINAL_STATES:
                         continue
                     other_owned = other.get("owned_paths", [])
                     if isinstance(other_owned, list):
