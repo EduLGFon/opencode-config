@@ -1,6 +1,6 @@
 # Models, tiers and variants
 
-Verified against the live catalog on 2026-12-17. Model IDs and variants drift.
+Verified against the live catalog on 2026-12-20. Model IDs and variants drift.
 Refresh if this file is older than 14 days, before a large task, or whenever a
 launch fails:
 
@@ -26,7 +26,6 @@ Never retry a dead ID.
 
 | Model | Family | Variants |
 | --- | --- | --- |
-| `tidepool-alpha-free` | tidepool | minimal, low, medium, high, xhigh, max |
 | `deepseek-v4.1-flash-free` | deepseek | low, high, max |
 | `mimo-v2.6-flash-free` | mimo | none |
 | `muse-ember-1.1-free` | muse | minimal, low, medium, high, xhigh, max |
@@ -111,12 +110,14 @@ also stay here):
 | `gemini-4-argon` | gemini | low, medium, high | 4.00 / 20.00 |
 | `glm-5.3` | glm | low, high, max | 1.40 / 4.40 |
 | `glm-5.4` | glm | low, high, max | 1.40 / 4.40 |
+| `glm-5.3-fast` | glm | none | 0.00 / 0.00 |
 | `glm-5.3-flash` | glm | low, high, max | 0.15 / 0.50 |
 | `gpt-5.6-luna` | gpt | none, low, medium, high, xhigh, max | 0.20 / 1.20 |
 | `gpt-6-luna` | gpt | none, low, medium, high, xhigh, max | 0.10 / 0.50 |
 | `grok-4.7` | grok | low, medium, high, xhigh | 2.00 / 6.00 |
 | `kimi-k3` | kimi | max | 3.00 / 15.00 |
 | `kimi-k3.1-pro` | kimi | low, high, max | 2.00 / 10.00 |
+| `kimi-k3.1-pro-fast` | kimi | none | 0.00 / 0.00 |
 | `mimo-v2.6-pro` | mimo | none | 0.435 / 0.87 |
 | `muse-ember-1.1` | muse | minimal, low, medium, high, xhigh, max | 0.07 / 0.35 |
 | `deepseek-v4.1-flash-fast` | deepseek | low, high, max | 0.30 / 1.20 |
@@ -139,7 +140,7 @@ as tier 3.
   to a twin (below) or the next tier. Never invent a variant.
 - Raising a variant on a free model stays free; it only increases token use.
   On paid models it increases cost.
-- Format: `provider/model#variant`, e.g. `opencode/tidepool-alpha-free#low`,
+- Format: `provider/model#variant`, e.g. `opencode/deepseek-v4.1-flash-free#low`,
   `opencode-go/deepseek-v4.1-flash#max`.
 - `auto` and `default` are not runtime variants. An unknown variant is a
   model-resolution error. `default` is only a capability setting meaning "keep the
@@ -152,7 +153,6 @@ as tier 3.
 
 | Tier 0 (`opencode`) | Tier 1 (`opencode-go`) |
 | --- | --- |
-| `tidepool-alpha-free` | `beam-contributor` |
 | `hy4-flash-free` | `hy4-flash-free` |
 | `iceman-free` | `iceman-contributor-free` |
 | `deepseek-v4.1-flash-free` | none (paid `deepseek-v4.1-flash` is tier 2) |
@@ -182,12 +182,12 @@ Free-tier models have shared quotas. Rules for the orchestrator:
 
 | Task | First choice | Review with |
 | --- | --- | --- |
-| Code edits, features, fixes | `deepseek-v4.1-flash-free`, `flint-v1.1-free`, `tidepool-alpha-free` | different family: beam vs deepseek vs flint vs muse |
+| Code edits, features, fixes | `deepseek-v4.1-flash-free`, `flint-v1.1-free`, `muse-ember-1.1-free` | different family: beam vs deepseek vs flint vs muse |
 | Architecture, design, hard debugging | `beam-contributor#max`, `deepseek-v4.1-flash-free#max`, then tier 2 only with owner approval | tier-2 `deepseek-v4.1-flash#high` only with owner approval |
-| Exploration, large reads, summarization | `nemotron-3.5-super-vl-free`, `tidepool-alpha-free#low`, `hy4-flash-free` | n/a (read-only) |
-| Low-effort: commits, renames, logs, one-line docs | `big-pickle`, `mimo-v2.6-flash-free`, `tidepool-alpha-free#low` | none |
+| Exploration, large reads, summarization | `nemotron-3.5-super-vl-free`, `muse-ember-1.1-free#low`, `hy4-flash-free` | n/a (read-only) |
+| Low-effort: commits, renames, logs, one-line docs | `big-pickle`, `mimo-v2.6-flash-free`, `muse-ember-1.1-free#low` | none |
 | Multimodal or screenshot inspection | `nemotron-3.5-super-vl-free` | n/a |
-| Writing and docs | `tidepool-alpha-free#high`, `nemotron-3.5-super-vl-free#high` | different family |
+| Writing and docs | `muse-ember-1.1-free#high`, `nemotron-3.5-super-vl-free#high` | different family |
 
 ## Effort and risk labels
 
