@@ -9,14 +9,16 @@ product repository. `ORCHESTRATE_ROOT` overrides the root for tests.
 ```text
 session.py            session model variant matches the agent config
 preflight.py          G0: environment, model catalog, other orchestrators
-task.py init          create the manifest (or use plan.py plan --write)
+task.py init          create the v2 manifest (or use plan.py plan --write)
 plan.py plan          validate units, build waves, estimate cost, warn on model fan-out
 plan.py brief --out   write a self-contained worker/reviewer brief to a file
-pipeline.py           drive worker, review, fixes, gates and merge in one background run
+pipeline.py           drive worker, reviewers, critic, fixes, gates and merge in one background run
+program.py            ordered pre-planned quests, handoff, supervisor and stop card
+watchdog.py           backup reaper for stale leases, process groups and sessions
 task.py report        ingest the structured report, record the call, advance state
 watch.py              every turn: stalls, rate limits, fan-out, budget
 supervise.py          live state: status, rate-limit probe, interrupt, job cancel
-gate.py unit          G2: SHA, scope, secrets, reviewer PASS, evidence
+gate.py unit          G2: SHA, scope, secrets, reviewer PASS, critic PASS, evidence
 gate.py premerge      G3 read-only: clean target, serial lock
 integrate.py          G3: premerge, rebase, range-diff, checks, merge, smoke
 git merge             the orchestrator performs the merge (never the tools)
@@ -67,15 +69,49 @@ task.py path --task SLUG
 - `check` validates the manifest before G2/G4.
 - Manifest schema and states: `references/manifest.md`.
 
+## `program.py` - ordered quests, handoff, supervisor
+
+```text
+program.py init --program P --repo PATH --ref REF [--policy default|tier2-only] [--critic required|advisory|off] [--budget USD] [--start-sha SHA]
+program.py add-quest --program P --id Q --plan PATH [--spec PATH] [--objective TEXT] [--depends-on Q]
+program.py status --program P [--summary|--json]
+program.py next --program P [--json]
+program.py run --program P [--resume] [--continue-independent] [--max-concurrency N] [--summary|--json]
+program.py approve --program P --scope TEXT [--note TEXT]
+```
+
+`run` executes quests sequentially in pre-planned order, each with derived task
+slug `<program>-<qid>`, chains the target `start_sha` from the previous done
+quest's `final_sha`, writes deterministic `handoff.json`, applies program
+approvals to task manifests and stops fail-fast with a bounded `stop-card.json`.
+It owns a supervisor lease and kills a silent pipeline child process group.
+`--resume` continues active/blocked quests with an existing task manifest.
+`next` prints the compact brief for a fresh exception/planning session. State
+lives under `/tmp/opencode/orchestrate/programs/<program>/`. See
+`references/program.md`.
+
+## `watchdog.py` - backup stale-lease reaper
+
+```text
+watchdog.py scan [--root PATH] [--stale-seconds N] [--dry-run] [--json]
+watchdog.py daemon [--root PATH] [--interval S]
+```
+
+Single-instance daemon/scan over lease files. Acts only when the owner process is
+dead or its heartbeat is stale: kills recorded child process groups, interrupts
+recorded sessions, cancels task-owned jobs, blocks the affected quest/program and
+appends `watchdog-events.jsonl`. Never touches unrecorded processes or sessions.
+
 ## `watch.py` - T1 stall, rate-limit, fan-out and budget detector
 
 ```text
 watch.py --task SLUG [--json] [--quiet] [--at ISO8601] [--rate-window MIN] [--budget-warn 0.8]
 ```
 
-Read-only. Run it at the start of every orchestrator turn. `--quiet` prints one
-line when healthy and the full status only on attention; do not also run
-`task.py status`.
+Read-only ledger detector. Run it at the start of every manual orchestrator
+turn; autonomous stall handling is in `supervision.py`, `program.py run` and
+`watchdog.py`. `--quiet` prints one line when healthy and the full status only
+on attention; do not also run `task.py status`.
 
 | Exit | Meaning | Action |
 | --- | --- | --- |
@@ -165,20 +201,31 @@ pipeline.py run-task --task SLUG [--max-concurrency N] [--resume] [--cleanup] [-
 ```
 
 Drives real server sessions through `agentapi.py`: worktree, brief, worker,
-report ingest, reviewer, failure forwarding, gates and merge. See
-`references/pipeline.md`. Exit 0 when every unit is merged, passed or no-op;
-1 when a unit is blocked or failed; 2 on usage, manifest or lock errors.
+report ingest, reviewers, blocking critic (policy `required` by default),
+failure forwarding, gates and merge. Session waits are bounded by
+`supervision.wait_for_session` with soft no-progress and hard deadlines; stalls
+interrupt/cancel jobs and retry within policy (max 2 per unit). See
+`references/pipeline.md` and `references/program.md`. Exit 0 when every unit is
+merged, passed or no-op; 1 when a unit is blocked or failed; 2 on usage,
+manifest or lock errors.
 
 ## `agentapi.py` - server API client
 
 ```text
 POST /api/session                     create a root session (agent, model, location)
 POST /api/session/{id}/prompt         run or resume
-POST /api/experimental/session/{id}/wait   block until idle (session.idle event fallback)
-GET  /api/session/{id}                real tokens and cost
+GET  /api/session/active             live session map
+GET  /api/session/{id}/message        activity and rate-limit probes
+GET  /api/experimental/job            task-owned shell jobs
+POST /api/experimental/job/{id}/cancel cancel one job
+GET  /api/session/{id}                real tokens, cost, outcome
 POST /api/session/{id}/model          escalate variant or family
 POST /api/session/{id}/interrupt      stop a stuck session
 ```
+
+`agentapi.AgentApi.wait` polls bounded activity through
+`supervision.wait_for_session`; it raises `SessionRateLimited` or
+`SessionStalled` instead of blocking forever.
 
 ## `preflight.py` - G0
 
@@ -201,10 +248,12 @@ gate.py owner --task SLUG [--json]
 ```
 
 `unit` checks: manifest validity, unit state, worker DONE and reviewer PASS,
-SHA pinning (every revision is format-validated before a git call, so option-like
-values are rejected), clean worktree, diff scope, empty diff, secret paths and
-added-line tokens (redacted), independent reviewer families, reviewer severity,
-command exit codes and acceptance evidence, tier2-only model compliance, and
+critic PASS when `policy.critic` is `required` (with report evidence and no
+blocker/major), SHA pinning (every revision is format-validated before a git call,
+so option-like values are rejected), clean worktree, diff scope, empty diff,
+secret paths and added-line tokens (redacted), independent reviewer families,
+reviewer severity, command exit codes and acceptance evidence, tier2-only model
+compliance, and
 `default` paid-tier approval compliance (tier 2/3 need a recorded owner
 approval). `premerge` checks
 a clean target host and takes a non-blocking serial lock; it never merges.
@@ -217,7 +266,7 @@ smoke test. A failed post-merge check reverts the merge with a new commit.
 
 ```text
 plan.py plan SPEC.json [--json] [--write] [--force] [--max-concurrency 8] [--context PATH]
-plan.py brief --task SLUG --unit UID --role worker|reviewer|explore|utility \
+plan.py brief --task SLUG --unit UID --role worker|reviewer|critic|explore|utility \
   --out <task>/briefs/UID.ROLE.md \
   [--model MODEL#VARIANT] [--implementer-family FAMILY]
 ```
@@ -257,10 +306,10 @@ preflight and before any task that changes models.
 
 ## Reliability notes (pipeline and task CLI)
 
-- Session waits use the experimental wait endpoint with a 15 s timeout, then bounded `/api/session/active` and session outcome checks. Do not reintroduce unbounded `api/event` streams: they miss already-emitted `session.idle` events and hang.
+- Session waits use `supervision.wait_for_session` (soft no-progress + hard deadline, activity from session/message/jobs); they raise typed stall/rate-limit errors instead of unbounded sleeps. Do not reintroduce unbounded `api/event` streams or `sleep` retry loops.
 - Treat provider errors containing `unavailable`, `usage limit`, `quota`, `rate limit`, `429` or `resource_exhausted` as `ModelUnavailable` so worker, reviewer and utility launches fall back within the active model policy.
 - Derive reviewer independence from the session model family (`tasklib.model_family(model)`), not from the family field an agent writes in its report.
 - `task.py --acceptance` takes one shell command per flag and preserves commas. Use `task.py set-unit --acceptance CMD` to correct a command and `--owned PATH` to extend scope for a follow-up fix. Commands run at the repo root, so prefix app commands with `cd app && ...`.
 - A DONE report must list only final passing commands. Do not include pre-fix diagnostic commands with exit 1 in `commands`; acceptance requires every listed command to exit 0.
-- `pipeline.py` resumes `review_ready`, `reviewing`, `changes_requested` and `passed` states without `--resume`; only `ready` and `running` with a live worker session need `--resume`.
+- `pipeline.py` resumes `review_ready`, `reviewing`, `critiquing`, `changes_requested` and `passed` states without `--resume`; only `ready` and `running` with a live worker session need `--resume`.
 - Validation and diff-scope checks ignore paths owned by terminal units, so post-merge follow-up fixes can touch a previously merged unit's files.

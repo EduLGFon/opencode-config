@@ -98,7 +98,7 @@ class PlanTestCase(unittest.TestCase):
         data = json.loads(out)
         self.assertEqual(
             set(data),
-            {"task", "policy", "waves", "order", "warnings", "estimate_usd"},
+            {"task", "policy", "critic", "waves", "order", "warnings", "estimate_usd"},
         )
         self.assertEqual(data["task"], spec["task"])
         self.assertEqual(data["policy"], "default")

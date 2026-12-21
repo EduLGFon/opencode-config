@@ -14,6 +14,8 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import roles
+
 SKILL_DIR = Path(__file__).resolve().parent.parent
 ROOT = Path(os.environ.get("ORCHESTRATE_ROOT", "/tmp/opencode/orchestrate"))
 
@@ -21,13 +23,16 @@ SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 RATE_RE = re.compile(r"429|rate.?limit|quota|too many requests|resource_exhausted", re.I)
 
+SCHEMA_VERSION = 2
 POLICIES = {"default", "tier2-only"}
+CRITIC_MODES = {"required", "advisory", "off"}
 STATES = {
     "planned",
     "ready",
     "running",
     "review_ready",
     "reviewing",
+    "critiquing",
     "changes_requested",
     "passed",
     "blocked",
@@ -40,6 +45,7 @@ ACTIVE_STATES = {
     "running",
     "review_ready",
     "reviewing",
+    "critiquing",
     "changes_requested",
 }
 TERMINAL_STATES = {"merged", "blocked", "noop", "discarded"}
@@ -47,14 +53,10 @@ EFFORT_MINUTES = {"low": 15, "medium": 30, "high": 60, "xhigh": 60, "max": 90}
 RISK_REVIEWS = {"normal": 1, "security": 2, "persistent-data": 2, "public-api": 2}
 RATE_COOLDOWN_MIN = 10
 FANOUT_WARN = 2
-ROLES = {"worker", "reviewer", "explore", "utility"}
-REPORT_STATUSES = {
-    "worker": {"DONE", "BLOCKED", "NO-OP"},
-    "utility": {"DONE", "BLOCKED", "NO-OP"},
-    "explore": {"DONE", "BLOCKED", "NO-OP"},
-    "reviewer": {"PASS", "FAIL", "BLOCKED"},
-}
-SEVERITIES = {"blocker", "major", "minor", "nit"}
+ROLES = roles.ROLES
+REPORT_STATUSES = roles.REPORT_STATUSES
+SEVERITIES = set(roles.SEVERITIES)
+VERDICT_ROLES = roles.VERDICT_ROLES
 
 _MODEL_CACHE: tuple[dict[str, int], dict[str, tuple[float, float]]] | None = None
 _FREE_TWIN_CACHE: dict[str, str | None] | None = None
@@ -114,11 +116,45 @@ def ensure_dirs(slug: str) -> None:
         path.mkdir(parents=True, exist_ok=True)
 
 
+def migrate_manifest(manifest: dict) -> dict:
+    """Normalize a v1 manifest to the current schema in memory.
+
+    v1 kept reviewer verdicts under unit.reviewer_verdicts and had no critic
+    policy. v2 uses one role-tagged verdicts list and an explicit policy.critic;
+    missing critic policy maps to off for old tasks so resumed work is not
+    retroactively blocked.
+    """
+    if not isinstance(manifest, dict):
+        return manifest
+    if manifest.get("version") == SCHEMA_VERSION:
+        return manifest
+    manifest["version"] = SCHEMA_VERSION
+    policy = manifest.setdefault("policy", {})
+    if isinstance(policy, dict) and "critic" not in policy:
+        policy["critic"] = "off"
+    units = manifest.get("units")
+    if isinstance(units, dict):
+        for unit in units.values():
+            if not isinstance(unit, dict):
+                continue
+            verdicts = unit.get("verdicts")
+            if not isinstance(verdicts, list):
+                verdicts = []
+            legacy = unit.pop("reviewer_verdicts", None)
+            if isinstance(legacy, list):
+                for entry in legacy:
+                    if isinstance(entry, dict):
+                        verdicts.append({"role": "reviewer", **entry})
+            unit["verdicts"] = verdicts
+            unit.setdefault("critic_sessions", [])
+    return manifest
+
+
 def load(slug: str) -> dict:
     path = manifest_path(slug)
     if not path.exists():
         raise FileNotFoundError(f"no manifest for {slug}: {path}")
-    return json.loads(path.read_text())
+    return migrate_manifest(json.loads(path.read_text()))
 
 
 def save(slug: str, manifest: dict) -> None:
@@ -153,15 +189,19 @@ def new_manifest(
     policy: str = "default",
     budget_usd: float | None = None,
     start_sha: str | None = None,
+    critic: str = "required",
+    quest: dict | None = None,
 ) -> dict:
     if not SLUG_RE.match(task):
         raise ValueError(f"invalid task slug: {task!r}")
     if policy not in POLICIES:
         raise ValueError(f"policy must be one of {sorted(POLICIES)}")
+    if critic not in CRITIC_MODES:
+        raise ValueError(f"critic must be one of {sorted(CRITIC_MODES)}")
     if budget_usd is not None and budget_usd < 0:
         raise ValueError("budget must be >= 0")
-    return {
-        "version": 1,
+    manifest = {
+        "version": SCHEMA_VERSION,
         "task": task,
         "created_at": now(),
         "updated_at": now(),
@@ -174,6 +214,7 @@ def new_manifest(
             "name": policy,
             "max_tier": 2 if policy == "tier2-only" else 1,
             "allow_free": policy != "tier2-only",
+            "critic": critic,
         },
         "budget": {"limit_usd": budget_usd, "spent_usd": 0.0},
         "approvals": [],
@@ -181,6 +222,14 @@ def new_manifest(
         "units": {},
         "calls": [],
     }
+    if isinstance(quest, dict):
+        manifest["quest"] = {
+            "id": str(quest.get("id") or ""),
+            "program": str(quest.get("program") or ""),
+            "spec": str(quest.get("spec") or ""),
+            "objective": str(quest.get("objective") or ""),
+        }
+    return manifest
 
 
 def unit_template(uid: str, objective: str, owned_paths: list[str], **fields) -> dict:
@@ -204,12 +253,15 @@ def unit_template(uid: str, objective: str, owned_paths: list[str], **fields) ->
         "implementer_family": None,
         "session": None,
         "reviewer_sessions": [],
+        "critic_sessions": [],
         "pipeline_sessions": [],
         "worker_sha": None,
         "reviewed_sha": None,
         "merge_sha": None,
-        "reviewer_verdicts": [],
+        "verdicts": [],
         "reports": [],
+        "stall_retries": 0,
+        "stalls": [],
         "started_at": None,
         "ended_at": None,
         "note": "",
@@ -223,22 +275,62 @@ def required_reviews(unit: dict) -> int:
     return RISK_REVIEWS.get(unit.get("risk", "normal"), 1)
 
 
-def approved_review_families(unit: dict) -> list[str]:
-    """PASS verdicts from independent families for the current worker SHA."""
+def unit_verdicts(unit: dict, role: str | None = None) -> list[dict]:
+    """Role-tagged verdicts, with read compatibility for v1 reviewer_verdicts."""
+    values: list[dict] = []
+    raw = unit.get("verdicts")
+    if isinstance(raw, list):
+        for entry in raw:
+            if not isinstance(entry, dict):
+                continue
+            entry_role = entry.get("role") or "reviewer"
+            if role is None or entry_role == role:
+                values.append(entry)
+    if role in (None, "reviewer"):
+        legacy = unit.get("reviewer_verdicts")
+        if isinstance(legacy, list):
+            for entry in legacy:
+                if isinstance(entry, dict):
+                    values.append(entry)
+    return values
+
+
+def approved_verdict_families(unit: dict, role: str = "reviewer") -> list[str]:
+    """Independent PASS families for one verdict role on the current SHA."""
     implementer = unit.get("implementer_family")
-    worker_sha = unit.get("worker_sha")
+    current_sha = unit.get("worker_sha") or unit.get("reviewed_sha")
     families: list[str] = []
-    for verdict in unit.get("reviewer_verdicts", []):
+    for verdict in unit_verdicts(unit, role):
         family = model_family(verdict.get("model")) or verdict.get("family")
         if verdict.get("verdict") != "PASS" or not family:
             continue
         if implementer and family == implementer:
             continue
-        if worker_sha and verdict.get("sha") != worker_sha:
+        if current_sha and verdict.get("sha") != current_sha:
             continue
         if family not in families:
             families.append(family)
     return families
+
+
+def approved_review_families(unit: dict) -> list[str]:
+    return approved_verdict_families(unit, "reviewer")
+
+
+def approved_critic_families(unit: dict) -> list[str]:
+    return approved_verdict_families(unit, "critic")
+
+
+def critic_mode(manifest: dict) -> str:
+    policy = manifest.get("policy") or {}
+    mode = policy.get("critic") if isinstance(policy, dict) else None
+    return mode if mode in CRITIC_MODES else "off"
+
+
+def critic_satisfied(manifest: dict, unit: dict) -> bool:
+    if critic_mode(manifest) != "required":
+        return True
+    return bool(approved_critic_families(unit))
 
 
 # ---------------------------------------------------------------------- models
@@ -611,13 +703,20 @@ def validate_manifest(manifest: dict) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     warnings: list[str] = []
 
-    if manifest.get("version") != 1:
-        errors.append("version must be 1")
+    if manifest.get("version") not in (1, SCHEMA_VERSION):
+        errors.append(f"version must be 1 or {SCHEMA_VERSION}")
     if not SLUG_RE.match(str(manifest.get("task", ""))):
         errors.append("task slug is invalid")
-    policy = manifest.get("policy", {}).get("name")
+    policy_obj = manifest.get("policy") if isinstance(manifest.get("policy"), dict) else {}
+    policy = policy_obj.get("name")
     if policy not in POLICIES:
         errors.append(f"policy.name must be one of {sorted(POLICIES)}")
+    critic = policy_obj.get("critic", "off" if manifest.get("version") == 1 else "required")
+    if critic not in CRITIC_MODES:
+        errors.append(f"policy.critic must be one of {sorted(CRITIC_MODES)}")
+    quest = manifest.get("quest")
+    if quest is not None and not isinstance(quest, dict):
+        errors.append("quest must be an object when present")
     target = manifest.get("target", {})
     if not target.get("repo") or not target.get("ref"):
         errors.append("target.repo and target.ref are required")
@@ -644,9 +743,11 @@ def validate_manifest(manifest: dict) -> tuple[list[str], list[str]]:
             errors.append(f"{prefix}: invalid risk {unit.get('risk')!r}")
         if not isinstance(unit.get("owned_paths"), list) or not unit.get("owned_paths"):
             errors.append(f"{prefix}: owned_paths must be a non-empty list")
-        for key in ("reviewer_sessions", "pipeline_sessions"):
+        for key in ("reviewer_sessions", "critic_sessions", "pipeline_sessions", "verdicts"):
             if unit.get(key) is not None and not isinstance(unit.get(key), list):
                 errors.append(f"{prefix}: {key} must be a list")
+        if "reviewer_verdicts" in unit and not isinstance(unit.get("reviewer_verdicts"), list):
+            errors.append(f"{prefix}: reviewer_verdicts must be a list")
         for dep in unit.get("depends_on", []):
             if dep == uid:
                 errors.append(f"{prefix}: depends on itself")
@@ -657,6 +758,8 @@ def validate_manifest(manifest: dict) -> tuple[list[str], list[str]]:
                 errors.append(f"{prefix}: merged unit needs merge_sha")
             if not unit.get("reviewed_sha"):
                 errors.append(f"{prefix}: merged unit needs reviewed_sha")
+            if critic == "required" and not approved_critic_families(unit):
+                errors.append(f"{prefix}: merged unit needs an independent critic PASS")
         if policy == "tier2-only":
             value = unit.get("model")
             if value and model_tier(value) not in (None, 2):
@@ -731,6 +834,7 @@ def validate_report(report: dict) -> list[str]:
     role = report.get("role")
     if role not in ROLES:
         return errors + [f"role must be one of {sorted(ROLES)}"]
+    spec = roles.ROLE_SPECS[role]
     if not report.get("unit"):
         errors.append("unit is required")
     if report.get("status") not in REPORT_STATUSES[role]:
@@ -743,8 +847,8 @@ def validate_report(report: dict) -> list[str]:
     for key in ("files", "commands", "acceptance", "findings"):
         if key in report and not isinstance(report[key], list):
             errors.append(f"{key} must be a list")
-    if role == "reviewer" and "findings" not in report:
-        errors.append("reviewer reports need a findings list")
+    if spec.findings_required and "findings" not in report:
+        errors.append(f"{role} reports need a findings list")
     for command in report.get("commands", []):
         if not isinstance(command, dict) or not command.get("cmd"):
             errors.append("each command needs a cmd")
@@ -755,7 +859,8 @@ def validate_report(report: dict) -> list[str]:
             errors.append("each acceptance item needs a criterion")
         elif not isinstance(item.get("pass"), bool):
             errors.append(f"acceptance item has no boolean pass: {item.get('criterion')!r}")
-    for finding in report.get("findings", []):
+    findings = report.get("findings", [])
+    for finding in findings if isinstance(findings, list) else []:
         if not isinstance(finding, dict):
             errors.append("each finding must be an object")
             continue
@@ -763,6 +868,9 @@ def validate_report(report: dict) -> list[str]:
             errors.append(f"invalid finding severity: {finding.get('severity')!r}")
         if not finding.get("message"):
             errors.append("each finding needs a message")
+        category = finding.get("category")
+        if category is not None and not isinstance(category, str):
+            errors.append("finding category must be a string")
     usage = report.get("usage", {})
     if usage and not isinstance(usage, dict):
         errors.append("usage must be an object")
@@ -770,26 +878,30 @@ def validate_report(report: dict) -> list[str]:
         for key in ("tokens_in", "tokens_out", "tokens_reasoning", "cache_read"):
             if not isinstance(usage.get(key, 0), int) or usage.get(key, 0) < 0:
                 errors.append(f"usage.{key} must be a non-negative integer")
-    if role == "reviewer" and not report.get("family"):
-        errors.append("reviewer reports need a family")
-    if role in ("worker", "reviewer"):
-        if not report.get("commands"):
-            errors.append(f"{role} reports need at least one command")
-        if not report.get("acceptance"):
-            errors.append(f"{role} reports need acceptance evidence")
+    if spec.family_required and not report.get("family"):
+        errors.append(f"{role} reports need a family")
+    if spec.commands_required and not report.get("commands"):
+        errors.append(f"{role} reports need at least one command")
+    if spec.acceptance_required and not report.get("acceptance"):
+        errors.append(f"{role} reports need acceptance evidence")
     if role in ("worker", "utility") and report.get("status") == "DONE":
         if any(command.get("exit") != 0 for command in report.get("commands", [])):
             errors.append("DONE requires every command to exit 0")
         if not all(item.get("pass") for item in report.get("acceptance", [])):
             errors.append("DONE requires every acceptance item to pass")
-    if role == "reviewer" and report.get("status") == "PASS":
-        blocking = [
-            finding
-            for finding in report.get("findings", [])
-            if finding.get("severity") in ("blocker", "major")
-        ]
-        if blocking:
+    blocking = [
+        finding
+        for finding in (findings if isinstance(findings, list) else [])
+        if isinstance(finding, dict)
+        and finding.get("severity") in roles.BLOCKING_SEVERITIES
+    ]
+    if spec.family == "verdict":
+        if report.get("status") in ("PASS", "FAIL") and not sha:
+            errors.append(f"{role} PASS/FAIL reports need the reviewed SHA")
+        if report.get("status") == "PASS" and blocking:
             errors.append("PASS cannot carry blocker or major findings")
+        if spec.fail_requires_blocking_finding and report.get("status") == "FAIL" and not blocking:
+            errors.append(f"{role} FAIL needs at least one blocker or major finding")
     return errors
 
 
@@ -902,29 +1014,60 @@ def ingest_report(slug: str, report: dict, source: str | None = None) -> dict:
             unit["state"] = "blocked"
         else:
             unit["state"] = "noop"
-    elif report["role"] == "reviewer":
+    elif report["role"] in VERDICT_ROLES:
         verdict = {
             "at": now(),
+            "role": report["role"],
             "verdict": status,
             "family": report.get("family"),
             "sha": report.get("sha"),
             "model": model,
             "notes": report.get("notes", ""),
         }
-        unit.setdefault("reviewer_verdicts", []).append(verdict)
-        if status == "PASS":
-            needed = required_reviews(unit)
-            if len(approved_review_families(unit)) >= needed and unit.get("worker_sha"):
-                unit["state"] = "passed"
-                unit["reviewed_sha"] = unit["worker_sha"]
+        unit.setdefault("verdicts", []).append(verdict)
+        if report["role"] == "reviewer":
+            if status == "PASS":
+                needed = required_reviews(unit)
+                if len(approved_review_families(unit)) >= needed and unit.get("worker_sha"):
+                    unit["reviewed_sha"] = unit["worker_sha"]
+                    if critic_mode(manifest) == "required" and not approved_critic_families(unit):
+                        unit["state"] = "critiquing"
+                    else:
+                        unit["state"] = "passed"
+                else:
+                    unit["state"] = "reviewing"
+            elif status == "FAIL":
+                unit["state"] = "changes_requested"
             else:
-                unit["state"] = "reviewing"
-        elif status == "FAIL":
-            unit["state"] = "changes_requested"
+                note = f"reviewer blocked: {report.get('notes', '')}".strip()
+                unit["note"] = (unit.get("note", "") + " | " + note).strip(" |")
         else:
-            unit.setdefault("note", "")
-            note = f"reviewer blocked: {report.get('notes', '')}".strip()
-            unit["note"] = (unit.get("note", "") + " | " + note).strip(" |")
+            if status == "PASS":
+                if len(approved_review_families(unit)) >= required_reviews(unit) and unit.get("worker_sha"):
+                    unit["reviewed_sha"] = unit["reviewed_sha"] or unit["worker_sha"]
+                    if critic_mode(manifest) in ("required", "advisory") and not approved_critic_families(unit):
+                        unit["state"] = "critiquing"
+                    else:
+                        unit["state"] = "passed"
+                else:
+                    unit["state"] = "reviewing"
+            elif status == "FAIL":
+                if critic_mode(manifest) == "required":
+                    unit["state"] = "changes_requested"
+                else:
+                    for finding in report.get("findings", []):
+                        if not isinstance(finding, dict):
+                            continue
+                        if finding.get("severity") in ("blocker", "major"):
+                            unit.setdefault("follow_ups", []).append(
+                                f"critic advisory: {finding.get('message', '')}"
+                            )
+                    if len(approved_review_families(unit)) >= required_reviews(unit) and unit.get("worker_sha"):
+                        unit["reviewed_sha"] = unit["reviewed_sha"] or unit["worker_sha"]
+                        unit["state"] = "passed"
+            else:
+                note = f"critic blocked: {report.get('notes', '')}".strip()
+                unit["note"] = (unit.get("note", "") + " | " + note).strip(" |")
 
     append_event(
         slug,
@@ -1250,6 +1393,8 @@ def owner_check(manifest: dict) -> tuple[list[str], list[str]]:
                 errors.append(f"{uid}: merged without reviewed_sha")
             if len(approved_review_families(unit)) < required_reviews(unit):
                 errors.append(f"{uid}: merged without the required independent PASS reviews")
+            if critic_mode(manifest) == "required" and not approved_critic_families(unit):
+                errors.append(f"{uid}: merged without the required independent critic PASS")
         if state == "blocked" and not unit.get("note"):
             errors.append(f"{uid}: blocked without a reason")
     if not manifest.get("calls"):

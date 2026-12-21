@@ -1,14 +1,18 @@
 # Escalation, stalls and caps
 
-An attempt ends when a worker returns, a reviewer returns FAIL, two risk
-reviewers disagree, a check fails twice, or the unit is declared stalled.
+An attempt ends when a worker returns, a reviewer returns FAIL, a critic returns
+FAIL, two risk reviewers disagree, a check fails twice, or a session is declared
+stalled.
 Escalate one dimension at a time.
 
-`pipeline.py run-unit` applies the same caps automatically: 3 review rounds and
-2 worker resumes. The first fix keeps the model; the second raises the variant or
-switches family when the variant is exhausted, within the policy. It stops on
-BLOCKED, NO-OP, a conflict, a failed gate, a rate limit, a missing report or an
-exhausted cap, and returns the trail to the orchestrator.
+`pipeline.py run-unit` applies the same caps automatically: 3 review rounds, 2
+worker resumes and 2 stall retries per unit. The first fix keeps the model; the
+second raises the variant or switches family when the variant is exhausted,
+within the policy. A stalled session is interrupted, its task-owned jobs are
+cancelled and the role retries within policy; rate-limited sessions follow the
+cooldown/fallback path. It stops on BLOCKED, NO-OP, a conflict, a failed gate, a
+rate limit with no allowed fallback, a missing report or an exhausted cap, and
+returns the compact stop trail to the orchestrator/program runner.
 
 ## Model policies
 
@@ -58,6 +62,8 @@ errors; launching without recording blinds the next turn.
 | two or more active units share one model | stagger launches or move units to free twins; `watch.py` warns at 2 and `plan.py plan` warns per wave. Never run more than two active units on the same free model. |
 | model unavailable or not found | refresh `references/models.md` from the `models` tool, use the free twin or next free tier, and update the reference. Never retry the dead ID and never move to a paid tier without a recorded owner approval. Under `tier2-only`, switch to another tier-2 family. |
 | worker returns BLOCKED | read the reason. Bad brief or missing context: resume the same session with the missing facts. Environment or access problem: fix the environment or reassign, do not bump the model. A BLOCKED unit is never merged. |
+| critic FAIL with blocker/major | forward only blockers/majors to the worker, commit a new SHA, re-run reviewers then critic; advisory mode records follow-ups instead of blocking. |
+| critic BLOCKED | independence or missing quest context failure: retry another family or fix the spec/context; never count as PASS. |
 | worker returns NO-OP | confirm the objective is already satisfied, report it and discard the worktree. Never merge an empty commit. |
 | shallow output, missed files, ignored constraints | resume same session, same model, one variant up |
 | reviewer FAIL with blocker/major | resume same session with the findings and failing commands, one variant up. Do not send the whole diff back. |
@@ -68,7 +74,7 @@ errors; launching without recording blinds the next turn.
 | ownership change needed | stop the unit, update owned paths in the ledger, re-check every other unit for overlap, then resume. If overlap is unavoidable, merge the units or re-plan. |
 | shared contract change | stop every affected unit and re-plan. Do not let workers invent incompatible contracts. |
 | still failing after the effort bump | `default`: BLOCKED and report (no paid tier unless the owner explicitly says so); under `tier2-only`, another tier-2 family, same session |
-| no completion notice within the effort bound | treat as stalled: keep the worktree and branch, mark the unit blocked, and relaunch in a fresh worktree with a tighter brief. Never poll in a loop. |
+| no completion notice within the effort bound | supervisor/pipeline bounds the session: interrupt it, cancel task-owned jobs, retry within the 2-retry cap, then mark blocked and keep the worktree/branch for a fresh run. Never poll in a loop. |
 | ambiguous requirement or design conflict | stop the unit and ask the owner with the `question` tool. Do not merge on green checks alone. |
 | security, privacy, schema or public-contract risk | keep the unit delegated at high effort; require two independent reviewers from distinct families; auto-merge only on dual PASS and green checks. |
 | post-merge check fails | revert the unit's merge with a new commit immediately to keep the target green, then report the unit. |
@@ -89,11 +95,13 @@ the unit's effort. Use them as a guide, not a contract:
 | max | 90 minutes |
 
 A slow child, a stuck child and a rate-limited child look identical from the
-ledger. Before declaring a stall, probe: `supervise.py status --task <slug>`
-shows live state and jobs, `supervise.py probe --task <slug> --record` checks
-server logs and recent messages for 429/quota errors. A stall is only observable
-when the orchestrator next gets a turn, so a hung session may keep running after
-you abandon it.
+ledger. The pipeline/supervisor no longer waits for an orchestrator turn:
+`supervision.wait_for_session` bounds each session by a soft no-progress window
+plus a hard deadline, probes rate-limit messages, interrupts on stall and retries
+within the 2-retry cap. `program.py run` supervises the child pipeline heartbeat
+and kills the process group on a silent child; `watchdog.py` reaps stale leases
+when an owner dies. For manual sessions, probe with `supervise.py status` and
+`probe --record`; never wait by polling.
 
 - Interrupt first: `supervise.py interrupt --task <slug> --unit <id> --reason "..."`.
   Interrupts are soft (a long tool call can finish first) and scoped to sessions
@@ -115,8 +123,9 @@ you abandon it.
   notice tell the truth.
 - Keep the stalled worktree and its branch. Do not remove, rebase or merge them
   while the child may still be running.
-- Mark the unit and branch blocked; never reuse them.
-- Start a fresh worktree and branch for the retry with a smaller scope.
+- If the bounded retry cap is exhausted, mark the unit and branch blocked; never
+  reuse them. Start a fresh worktree and branch for a manual retry with a smaller
+  scope.
 - Remove the old worktree only after the task ends or the session is known finished.
 - A stalled session can still be resumed later if its work is salvageable. Use
   `session fork` via `opencode api` to salvage finished-but-unwritten work into a
@@ -135,7 +144,8 @@ utility; count those as paid auxiliary calls.
 | --- | --- |
 | resumes per unit | 2 |
 | model switches per unit | 2 |
-| reviewer rounds per unit | 3, including re-reviews after a rebase; a parallel risk round counts as one |
+| review rounds per unit | 3, covering reviewer and critic rounds, including re-reviews after a rebase; a parallel risk round counts as one |
+| stall retries per unit | 2; after that the unit blocks |
 | concurrent subagent sessions | 8; queue further units in waves |
 | paid implementation attempts per unit | 3 |
 | paid implementation attempts per task | 6 |

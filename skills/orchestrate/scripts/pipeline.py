@@ -30,12 +30,13 @@ from pathlib import Path
 import agentapi
 import brief
 import integrate
+import supervision
 import tasklib
 
 SKILL_DIR = Path(__file__).resolve().parent
 JSON_BLOCK = re.compile(r"```json\s*(\{.*?\})\s*```", re.DOTALL)
-CONTINUE_STATES = {"planned", "ready", "review_ready", "passed", "changes_requested"}
-ACTIVE_STATES = {"running", "reviewing"}
+CONTINUE_STATES = {"planned", "ready", "review_ready", "critiquing", "passed", "changes_requested"}
+ACTIVE_STATES = {"running", "reviewing", "critiquing"}
 TERMINAL_STATES = tasklib.TERMINAL_STATES
 
 
@@ -45,6 +46,25 @@ class PipelineError(RuntimeError):
 
 class ModelUnavailable(PipelineError):
     """The provider rejected the session's model; try another family."""
+
+
+class ModelStalled(PipelineError):
+    """A session stalled; the caller decides whether a bounded retry fits."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        role: str = "",
+        model: str | None = None,
+        session: str | None = None,
+        family: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.role = role
+        self.model = model
+        self.session = session
+        self.family = family
 
 
 class ManifestStore:
@@ -162,7 +182,7 @@ def paid_call_caps(manifest: dict, uid: str) -> str | None:
         call for call in paid if call.get("unit") == uid and call.get("role") in ("worker", "utility")
     ]
     task_impl = [call for call in paid if call.get("role") in ("worker", "utility")]
-    reviews = [call for call in paid if call.get("role") == "reviewer"]
+    reviews = [call for call in paid if call.get("role") in ("reviewer", "critic")]
     auxiliary = [call for call in paid if call.get("role") in ("explore", "utility")]
     if len(unit_impl) >= 3:
         return "paid implementation cap reached for this unit (3)"
@@ -179,7 +199,7 @@ def check_launch(manifest: dict, uid: str, role: str) -> str | None:
     problem = check_budget(manifest)
     if problem:
         return problem
-    if role in ("worker", "reviewer"):
+    if role in ("worker", "reviewer", "critic"):
         return paid_call_caps(manifest, uid)
     return None
 
@@ -224,6 +244,29 @@ def choose_reviewer(manifest: dict, unit: dict, exclude: list[str]) -> dict | No
         (manifest.get("policy") or {}).get("name", "default"),
         exclude_families=list(dict.fromkeys(exclude + unavailable_families(manifest))),
     )
+    for candidate in candidates:
+        if candidate["model"] != unit.get("model"):
+            return candidate
+    return candidates[0] if candidates else None
+
+
+def choose_critic(manifest: dict, unit: dict, exclude: list[str]) -> dict | None:
+    """Pick an independent critic family, preferring one unused by reviewers.
+
+    Under tier2-only risk units implementer plus two reviewers can exhaust the
+    three-family pool, so a reviewer family is allowed as a documented fallback.
+    """
+    family = unit.get("implementer_family") or tasklib.model_family(unit.get("model"))
+    policy = (manifest.get("policy") or {}).get("name", "default")
+    base_exclude = list(dict.fromkeys(exclude + unavailable_families(manifest)))
+    reviewer_families = tasklib.approved_review_families(unit)
+    candidates = tasklib.reviewer_candidates(
+        family,
+        policy,
+        exclude_families=list(dict.fromkeys(base_exclude + reviewer_families)),
+    )
+    if not candidates:
+        candidates = tasklib.reviewer_candidates(family, policy, exclude_families=base_exclude)
     for candidate in candidates:
         if candidate["model"] != unit.get("model"):
             return candidate
@@ -381,6 +424,7 @@ class Pipeline:
                 os.unlink(tmp)
 
     def event(self, uid: str | None, phase: str, **extra) -> None:
+        supervision.touch_heartbeat()
         with self.state_lock:
             entry = {"at": tasklib.now(), "unit": uid, "phase": phase, **extra}
             self.state["events"].append(entry)
@@ -389,7 +433,12 @@ class Pipeline:
                 row = states.setdefault(uid, {})
                 row["phase"] = phase
                 if extra.get("session"):
-                    key = "reviewer_session" if phase.startswith("reviewer") else "session"
+                    if phase.startswith("reviewer"):
+                        key = "reviewer_session"
+                    elif phase.startswith("critic"):
+                        key = "critic_session"
+                    else:
+                        key = "session"
                     row[key] = extra["session"]
                 row.update(
                     {
@@ -404,6 +453,179 @@ class Pipeline:
         tasklib.append_event(self.task, {"type": "pipeline", "unit": uid, "phase": phase, **extra})
 
     # --------------------------------------------------------------------- launch
+
+    def lease_store(self) -> supervision.LeaseStore:
+        return supervision.LeaseStore(tasklib.task_dir(self.task) / "leases")
+
+    def hard_deadline_s(self, unit: dict) -> float:
+        effort = unit.get("effort") or "medium"
+        bound = tasklib.EFFORT_MINUTES.get(effort, 30)
+        return max(60.0, float(bound) * 60.0 * 1.5)
+
+    def wait_session(
+        self,
+        uid: str,
+        role: str,
+        model: str,
+        family: str | None,
+        session: str,
+    ) -> str:
+        manifest = self.store.load()
+        unit = manifest["units"][uid]
+        hard_s = self.hard_deadline_s(unit)
+        store = self.lease_store()
+        lease_id = f"{self.task}-{uid}-{role}-{session}"
+        progress_state = {"last_progress_at": supervision.now_iso()}
+        store.write(
+            lease_id,
+            {
+                "kind": "session",
+                "task": self.task,
+                "unit": uid,
+                "role": role,
+                "model": model,
+                "family": family,
+                "session": session,
+                "owner_pid": os.getpid(),
+                "heartbeat_at": supervision.now_iso(),
+                "started_at": supervision.now_iso(),
+                "soft_s": supervision.env_seconds(
+                    "ORCHESTRATE_STALL_SOFT_SECONDS", supervision.DEFAULT_SOFT_SECONDS
+                ),
+                "hard_s": hard_s,
+                "state": "active",
+            },
+        )
+
+        def on_progress(event: dict) -> None:
+            supervision.touch_heartbeat()
+            updates = {"heartbeat_at": supervision.now_iso()}
+            if event.get("event") in ("start", "progress"):
+                progress_state["last_progress_at"] = supervision.now_iso()
+                updates["last_progress_at"] = progress_state["last_progress_at"]
+            store.update(lease_id, **updates)
+
+        try:
+            return self.api.wait(
+                session,
+                soft_s=None,
+                hard_s=hard_s,
+                on_progress=on_progress,
+            )
+        finally:
+            store.remove(lease_id)
+
+    def record_stall(
+        self,
+        uid: str,
+        role: str,
+        model: str,
+        session: str,
+        error: Exception,
+        stop_result: dict,
+    ) -> None:
+        reason = str(error)[:500]
+
+        def record(manifest: dict) -> None:
+            unit = manifest["units"][uid]
+            unit.setdefault("stalls", []).append(
+                {
+                    "at": tasklib.now(),
+                    "role": role,
+                    "model": model,
+                    "session": session,
+                    "reason": reason,
+                    "actions": list(stop_result.get("actions") or []),
+                    "cancelled_jobs": list(stop_result.get("cancelled_jobs") or []),
+                    "errors": list(stop_result.get("errors") or []),
+                }
+            )
+            tasklib.add_call(
+                manifest,
+                uid,
+                role,
+                model,
+                tier_for(model),
+                "stalled",
+                session=session,
+                error=reason,
+            )
+
+        self.store.update(record)
+        self.event(
+            uid,
+            "session_stalled",
+            role=role,
+            session=session,
+            model=model,
+            error=reason,
+            actions=stop_result.get("actions") or [],
+            cancelled_jobs=stop_result.get("cancelled_jobs") or [],
+        )
+
+    def stop_and_record_stall(
+        self,
+        uid: str,
+        role: str,
+        model: str,
+        session: str,
+        error: Exception,
+    ) -> dict:
+        stop = supervision.stop_session(self.api, session, str(error))
+        self.record_stall(uid, role, model, session, error, stop)
+        return stop
+
+    def consume_stall_retry(self, uid: str, role: str, error: Exception) -> bool:
+        outcome = {"allowed": False, "retries": 0}
+
+        def record(manifest: dict) -> None:
+            unit = manifest["units"][uid]
+            retries = int(unit.get("stall_retries") or 0)
+            outcome["retries"] = retries
+            if retries >= 2:
+                return
+            unit["stall_retries"] = retries + 1
+            outcome["allowed"] = True
+            outcome["retries"] = retries + 1
+
+        self.store.update(record)
+        if not outcome["allowed"]:
+            self.event(uid, "stall_cap", role=role, error=str(error))
+        return bool(outcome["allowed"])
+
+    def escalate_worker_model(self, uid: str, current: str) -> str:
+        manifest = self.store.load()
+        unit = manifest["units"][uid]
+        replacement: str | None = None
+        next_model = tasklib.next_variant(current)
+        if next_model and check_model_policy(manifest, next_model) is None:
+            replacement = next_model
+        else:
+            family = unit.get("implementer_family") or tasklib.model_family(current)
+            excluded = [family] if family else []
+            excluded.extend(unavailable_families(manifest))
+            candidates = [
+                item
+                for item in tasklib.reviewer_candidates(
+                    None,
+                    (manifest.get("policy") or {}).get("name", "default"),
+                    exclude_families=list(dict.fromkeys(excluded)),
+                )
+                if item["base"] != tasklib.model_base(current)
+            ]
+            if candidates:
+                replacement = candidates[0]["model"]
+        if not replacement:
+            return current
+
+        def record(manifest_mut: dict) -> None:
+            row = manifest_mut["units"][uid]
+            row["model"] = replacement
+            row["implementer_family"] = tasklib.model_family(replacement)
+
+        self.store.update(record)
+        self.event(uid, "model_escalated", model=replacement)
+        return replacement
 
     def ensure_session_unit(self, uid: str, role: str, model: str, family: str | None) -> str:
         session = self.api.create_session(
@@ -423,6 +645,8 @@ class Pipeline:
                 unit["model"] = model
                 unit["implementer_family"] = family or tasklib.model_family(model)
                 unit["started_at"] = unit.get("started_at") or tasklib.now()
+            elif role == "critic":
+                unit.setdefault("critic_sessions", []).append(session_id)
             else:
                 unit.setdefault("reviewer_sessions", []).append(session_id)
 
@@ -439,7 +663,7 @@ class Pipeline:
         session_id = self.ensure_session_unit(uid, role, model, family)
         self.event(uid, f"{role}_launched", session=session_id, model=model)
         try:
-            if role == "reviewer":
+            if role in ("reviewer", "critic"):
                 path = self.brief_builder(
                     self.task,
                     uid,
@@ -455,10 +679,33 @@ class Pipeline:
                 "Reply with the structured JSON report as the last thing in your response."
             )
             self.api.prompt(session_id, prompt)
-            self.api.wait(session_id)
+            self.wait_session(uid, role, model, family, session_id)
             text = self.api.last_assistant_text(session_id)
             report = extract_report(text)
             usage = self.api.usage(session_id)
+        except supervision.SessionRateLimited as error:
+            stop = supervision.stop_session(self.api, session_id, str(error))
+            message = f"rate limit: {error}"
+            self.record_error(uid, role, model, session_id, message)
+            self.event(
+                uid,
+                "session_rate_limited",
+                role=role,
+                session=session_id,
+                error=message,
+                actions=stop.get("actions") or [],
+                cancelled_jobs=stop.get("cancelled_jobs") or [],
+            )
+            raise ModelUnavailable(f"{model} rate limited: {error}") from error
+        except supervision.SessionStalled as error:
+            self.stop_and_record_stall(uid, role, model, session_id, error)
+            raise ModelStalled(
+                str(error),
+                role=role,
+                model=model,
+                session=session_id,
+                family=family,
+            ) from error
         except (agentapi.ApiError, OSError) as error:
             message = str(error)
             self.record_error(uid, role, model, session_id, message)
@@ -559,6 +806,24 @@ class Pipeline:
                 self.store.update(record)
                 manifest = self.store.load()
                 unit = manifest["units"][uid]
+            except ModelStalled as error:
+                if not self.consume_stall_retry(uid, "worker", error):
+                    raise PipelineError(f"stall retry cap reached: {error}") from error
+                manifest = self.store.load()
+                unit = manifest["units"][uid]
+                retries = int(unit.get("stall_retries") or 0)
+                target = model
+                if retries >= 2:
+                    target = self.escalate_worker_model(uid, model)
+                self.event(
+                    uid,
+                    "stalled_retry",
+                    role="worker",
+                    model=target,
+                    error=str(error),
+                )
+                manifest = self.store.load()
+                unit = manifest["units"][uid]
 
     # --------------------------------------------------------------------- review
 
@@ -572,9 +837,6 @@ class Pipeline:
             needed = tasklib.required_reviews(unit)
             approved = tasklib.approved_review_families(unit)
             if len(approved) >= needed:
-                ok, output = self.gate_runner(self.task, uid)
-                if not ok:
-                    raise PipelineError("G2 gate failed after review: " + output)
                 return {"action": "pass", "approved": approved}
             candidate = choose_reviewer(manifest, unit, exclude + approved)
             if not candidate:
@@ -586,6 +848,11 @@ class Pipeline:
             except ModelUnavailable as error:
                 self.event(uid, "model_unavailable", model=candidate["model"], error=str(error))
                 continue
+            except ModelStalled as error:
+                if not self.consume_stall_retry(uid, "reviewer", error):
+                    raise PipelineError(f"stall retry cap reached: {error}") from error
+                self.event(uid, "stalled_retry", role="reviewer", model=candidate["model"], error=str(error))
+                continue
             if report.get("status") == "PASS":
                 unit = self.store.load()["units"][uid]
                 if len(tasklib.approved_review_families(unit)) <= before:
@@ -595,6 +862,51 @@ class Pipeline:
                 continue
             if report.get("status") == "BLOCKED":
                 continue
+            return {
+                "action": "fix",
+                "report": report,
+                "family": candidate["family"],
+                "exclude": exclude,
+            }
+
+    def critique(self, uid: str, exclude: list[str] | None = None) -> dict:
+        exclude = list(exclude or [])
+        while True:
+            manifest = self.store.load()
+            unit = manifest["units"][uid]
+            mode = tasklib.critic_mode(manifest)
+            if mode == "off":
+                return {"action": "pass", "mode": mode}
+            approved = tasklib.approved_critic_families(unit)
+            if approved:
+                return {"action": "pass", "approved": approved}
+            candidate = choose_critic(manifest, unit, exclude)
+            if not candidate:
+                raise PipelineError("no independent critic family available")
+            exclude.append(candidate["family"])
+            before = len(tasklib.approved_critic_families(unit))
+            try:
+                report = self.launch(uid, "critic", candidate["model"], candidate["family"])
+            except ModelUnavailable as error:
+                self.event(uid, "model_unavailable", model=candidate["model"], error=str(error))
+                continue
+            except ModelStalled as error:
+                if not self.consume_stall_retry(uid, "critic", error):
+                    raise PipelineError(f"stall retry cap reached: {error}") from error
+                self.event(uid, "stalled_retry", role="critic", model=candidate["model"], error=str(error))
+                continue
+            if report.get("status") == "PASS":
+                unit = self.store.load()["units"][uid]
+                if len(tasklib.approved_critic_families(unit)) <= before:
+                    raise PipelineError(
+                        "critic PASS did not count; the report SHA is stale or missing"
+                    )
+                continue
+            if report.get("status") == "BLOCKED":
+                continue
+            if mode == "advisory":
+                self.event(uid, "critic_advisory", family=candidate["family"])
+                return {"action": "pass", "advisory": True}
             return {
                 "action": "fix",
                 "report": report,
@@ -639,15 +951,68 @@ class Pipeline:
                     )
                 )
                 switched += 1
-        try:
-            self.api.prompt(session, fix_prompt(report))
-            self.api.wait(session)
-            text = self.api.last_assistant_text(session)
-            next_report = extract_report(text)
-            usage = self.api.usage(session)
-        except (agentapi.ApiError, OSError) as error:
-            self.record_error(uid, "worker", target_model or model, session, str(error))
-            raise PipelineError(f"worker resume failed: {error}") from error
+        fresh_session = False
+        while True:
+            prompt_text = fix_prompt(report)
+            if fresh_session:
+                brief_path = self.brief_builder(
+                    self.task, uid, "worker", target_model or model, unit.get("implementer_family")
+                )
+                prompt_text = (
+                    f"Read {brief_path} and follow it exactly. Worktree: {unit['worktree']}. "
+                    f"You are running as {target_model or model}.\n\n{prompt_text}"
+                )
+            try:
+                self.api.prompt(session, prompt_text)
+                self.wait_session(
+                    uid,
+                    "worker",
+                    target_model or model,
+                    unit.get("implementer_family"),
+                    session,
+                )
+                text = self.api.last_assistant_text(session)
+                next_report = extract_report(text)
+                usage = self.api.usage(session)
+                break
+            except supervision.SessionStalled as error:
+                self.stop_and_record_stall(uid, "worker", target_model or model, session, error)
+                if not self.consume_stall_retry(uid, "worker", error):
+                    raise PipelineError(f"stall retry cap reached: {error}") from error
+                manifest = self.store.load()
+                unit = manifest["units"][uid]
+                retries = int(unit.get("stall_retries") or 0)
+                if retries >= 2:
+                    target_model = self.escalate_worker_model(uid, target_model or model)
+                session = self.ensure_session_unit(
+                    uid, "worker", target_model or model, unit.get("implementer_family")
+                )
+                unit = self.store.load()["units"][uid]
+                fresh_session = True
+                self.event(
+                    uid,
+                    "stalled_retry",
+                    role="worker",
+                    model=target_model or model,
+                    error=str(error),
+                )
+                continue
+            except supervision.SessionRateLimited as error:
+                stop = supervision.stop_session(self.api, session, str(error))
+                self.record_error(uid, "worker", target_model or model, session, f"rate limit: {error}")
+                self.event(
+                    uid,
+                    "session_rate_limited",
+                    role="worker",
+                    session=session,
+                    error=str(error),
+                    actions=stop.get("actions") or [],
+                    cancelled_jobs=stop.get("cancelled_jobs") or [],
+                )
+                raise ModelUnavailable(f"{target_model or model} rate limited: {error}") from error
+            except (agentapi.ApiError, OSError) as error:
+                self.record_error(uid, "worker", target_model or model, session, str(error))
+                raise PipelineError(f"worker resume failed: {error}") from error
         if not next_report:
             failure = None
             try:
@@ -760,33 +1125,75 @@ class Pipeline:
                 raise PipelineError("worker DONE without a HEAD SHA")
 
         exclude = list(exclude or [])
+        critic_exclude: list[str] = []
         if report is not None:
             resumed, switched = self.fix_worker(uid, report, resumed, switched)
             fixed()
         while rounds < self.max_rounds:
-            review = self.review(uid, exclude)
-            rounds += 1
-            if review["action"] == "pass":
-                return self.integrate(uid)
-            exclude = review.get("exclude", exclude)
-            if rounds >= self.max_rounds:
-                break
-            resumed, switched = self.fix_worker(uid, review["report"], resumed, switched)
-            fixed()
+            manifest = self.store.load()
+            unit = manifest["units"][uid]
+            reviews_done = (
+                bool(unit.get("worker_sha"))
+                and len(tasklib.approved_review_families(unit))
+                >= tasklib.required_reviews(unit)
+            )
+            if not reviews_done:
+                review = self.review(uid, exclude)
+                rounds += 1
+                if review["action"] == "fix":
+                    exclude = review.get("exclude", exclude)
+                    if rounds >= self.max_rounds:
+                        break
+                    resumed, switched = self.fix_worker(
+                        uid, review["report"], resumed, switched
+                    )
+                    fixed()
+                    continue
+            manifest = self.store.load()
+            unit = manifest["units"][uid]
+            mode = tasklib.critic_mode(manifest)
+            if mode in ("required", "advisory"):
+                critique = self.critique(uid, critic_exclude)
+                if critique["action"] == "fix":
+                    critic_exclude = critique.get("exclude", critic_exclude)
+                    if rounds >= self.max_rounds:
+                        break
+                    resumed, switched = self.fix_worker(
+                        uid, critique["report"], resumed, switched
+                    )
+                    fixed()
+                    continue
+            ok, output = self.gate_runner(self.task, uid)
+            if not ok:
+                raise PipelineError("G2 gate failed after review: " + output)
+            return self.integrate(uid)
         raise PipelineError("review round cap reached")
 
     def resume_active(self, uid: str) -> dict:
         manifest = self.store.load()
         unit = manifest["units"][uid]
-        if unit.get("state") == "reviewing":
+        if unit.get("state") in ("reviewing", "critiquing"):
             raise PipelineError(
-                "unit is in review; inspect the reviewer session with supervise.py "
+                "unit is in review; inspect the reviewer/critic session with supervise.py "
                 "before relaunching the review"
             )
         session = unit.get("session")
         if not session:
             raise PipelineError("active unit has no recorded worker session")
-        self.api.wait(session)
+        try:
+            self.wait_session(
+                uid,
+                "worker",
+                unit.get("model") or "",
+                unit.get("implementer_family"),
+                session,
+            )
+        except supervision.SessionStalled as error:
+            self.stop_and_record_stall(uid, "worker", unit.get("model") or "", session, error)
+            raise PipelineError(f"active worker session stalled: {error}") from error
+        except supervision.SessionRateLimited as error:
+            self.stop_and_record_stall(uid, "worker", unit.get("model") or "", session, error)
+            raise PipelineError(f"active worker session rate limited: {error}") from error
         text = self.api.last_assistant_text(session)
         report = extract_report(text)
         if not report:
@@ -852,13 +1259,30 @@ class Pipeline:
         try:
             if unit.get("state") == "passed":
                 return {"unit": uid, **self.integrate(uid)}
-            if unit.get("state") in ("review_ready", "reviewing"):
+            if unit.get("state") in ("review_ready", "reviewing", "critiquing"):
                 return {"unit": uid, **self.drive_reviews(uid)}
             if unit.get("state") == "changes_requested":
-                reports = tasklib.latest_reports(self.task, unit)
-                report = reports.get("reviewer")
+                report = None
+                for relative in reversed(unit.get("reports") or []):
+                    path = tasklib.task_dir(self.task) / str(relative)
+                    if not path.exists():
+                        continue
+                    try:
+                        candidate = json.loads(path.read_text())
+                    except json.JSONDecodeError:
+                        continue
+                    if (
+                        isinstance(candidate, dict)
+                        and candidate.get("role") in ("reviewer", "critic")
+                        and candidate.get("status") == "FAIL"
+                    ):
+                        report = candidate
+                        break
+                if report is None:
+                    reports = tasklib.latest_reports(self.task, unit)
+                    report = reports.get("critic") or reports.get("reviewer")
                 if not report:
-                    raise PipelineError("changes_requested without a reviewer report")
+                    raise PipelineError("changes_requested without a reviewer or critic report")
                 return {"unit": uid, **self.drive_reviews(uid, report=report)}
             self.worktree_builder(self.store, self.task, uid)
             report = self.run_worker(uid)

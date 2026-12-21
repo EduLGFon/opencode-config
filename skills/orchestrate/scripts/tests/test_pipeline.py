@@ -15,6 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import pipeline  # noqa: E402
+import supervision  # noqa: E402
 import tasklib  # noqa: E402
 
 SHA = "a" * 40
@@ -54,16 +55,33 @@ def reviewer_report(status: str = "PASS", findings: list | None = None, exit_cod
     }
 
 
+def critic_report(status: str = "PASS", findings: list | None = None) -> dict:
+    return {
+        "version": 1,
+        "unit": "u1",
+        "role": "critic",
+        "status": status,
+        "sha": None,
+        "files": [],
+        "findings": findings or [],
+        "family": "placeholder",
+        "notes": "",
+    }
+
+
 class ScriptedApi:
-    def __init__(self, workers: list[dict], reviewers: list[dict]) -> None:
+    def __init__(self, workers: list[dict], reviewers: list[dict], critics: list[dict] | None = None) -> None:
         self.workers = list(workers)
         self.reviewers = list(reviewers)
+        self.critics = list(critics or [])
         self.sessions: dict[str, dict] = {}
         self.prompts: list[tuple[str, str]] = []
         self.switches: list[tuple[str, str]] = []
         self.worker_sha: str | None = None
         self.launched_reviewers = 0
+        self.launched_critics = 0
         self.fail_models: set[str] = set()
+        self.interrupted: list[str] = []
         self.counter = 0
 
     def create_session(self, *, agent, model, directory, title, parent=None, permissions=None):
@@ -93,20 +111,29 @@ class ScriptedApi:
         self.prompts.append((session, text))
         if info["agent"] == "reviewer":
             self.launched_reviewers += 1
+        if info["agent"] == "critic":
+            self.launched_critics += 1
         if info.get("failed"):
             info["text"] = ""
             return
         if info["agent"] == "worker":
             report = copy.deepcopy(self.workers.pop(0))
             self.worker_sha = report.get("sha")
+        elif info["agent"] == "critic":
+            report = copy.deepcopy(self.critics.pop(0) if self.critics else critic_report())
+            report["sha"] = self.worker_sha
+            report["family"] = tasklib.model_family(info["model"]) or report["family"]
         else:
             report = copy.deepcopy(self.reviewers.pop(0))
             report["sha"] = self.worker_sha
             report["family"] = tasklib.model_family(info["model"]) or report["family"]
         info["text"] = FENCE + "json\n" + json.dumps(report) + "\n" + FENCE
 
-    def wait(self, session: str) -> None:
+    def wait(self, session: str, **kwargs) -> None:
         return None
+
+    def cancel_session_jobs(self, session: str) -> list[str]:
+        return []
 
     def last_assistant_text(self, session: str) -> str:
         return self.sessions[session]["text"]
@@ -128,7 +155,7 @@ class ScriptedApi:
         self.sessions[session]["model"] = model
 
     def interrupt(self, session: str) -> None:
-        return None
+        self.interrupted.append(session)
 
 
 class FakeIntegrator:
@@ -183,8 +210,10 @@ class PipelineTests(unittest.TestCase):
         self.assertIn("u2 blocked: missing context", lines)
         self.assertNotIn("checks", "\n".join(lines))
 
-    def make_manifest(self, *, units: dict | None = None) -> None:
-        manifest = tasklib.new_manifest("demo", str(self.root / "repo"), "main", start_sha=SHA)
+    def make_manifest(self, *, units: dict | None = None, critic: str = "required") -> None:
+        manifest = tasklib.new_manifest(
+            "demo", str(self.root / "repo"), "main", start_sha=SHA, critic=critic
+        )
         if units is None:
             units = {
                 "u1": tasklib.unit_template(
@@ -246,8 +275,10 @@ class PipelineTests(unittest.TestCase):
         self.assertTrue(unit["session"].startswith("ses_"))
         self.assertEqual(len(unit["reviewer_sessions"]), 1)
         self.assertNotEqual(unit["session"], unit["reviewer_sessions"][0])
-        self.assertEqual(len(manifest["calls"]), 2)
+        self.assertEqual(len(manifest["calls"]), 3)
         self.assertTrue(all(call["tokens_in"] == 100 for call in manifest["calls"]))
+        self.assertEqual(len(unit["critic_sessions"]), 1)
+        self.assertTrue(tasklib.approved_critic_families(unit))
 
     def test_blocked_worker_stops_without_review(self) -> None:
         self.make_manifest()
@@ -306,7 +337,8 @@ class PipelineTests(unittest.TestCase):
     def test_unavailable_reviewer_falls_back_to_next_family(self) -> None:
         self.make_manifest()
         api = ScriptedApi([worker_report()], [reviewer_report()])
-        api.fail_models = {"opencode/tidepool-alpha-free#low"}
+        first = tasklib.reviewer_candidates("beam", "default")[0]["model"]
+        api.fail_models = {first}
         result = self.build(api).run_unit("u1")
         self.assertEqual(result["action"], "merged", result)
         self.assertGreaterEqual(api.launched_reviewers, 2)
@@ -337,7 +369,8 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(result["action"], "merged", result)
         manifest = tasklib.load("demo")
         families = [
-            verdict["family"] for verdict in manifest["units"]["u1"]["reviewer_verdicts"]
+            verdict["family"]
+            for verdict in tasklib.unit_verdicts(manifest["units"]["u1"], "reviewer")
         ]
         self.assertEqual(len(families), 2)
         self.assertEqual(len(set(families)), 2)
@@ -509,11 +542,11 @@ class PipelineTests(unittest.TestCase):
         manifest = tasklib.new_manifest("demo", str(self.root / "repo"), "main", start_sha=SHA)
         manifest["calls"] = [
             {
-                "model": "opencode/tidepool-alpha-free#low",
-                "error": "tidepool-alpha-free unavailable: Model is unavailable.",
+                "model": "opencode/flint-v1.1-free#low",
+                "error": "flint-v1.1-free unavailable: Model is unavailable.",
             }
         ]
-        self.assertEqual(pipeline.unavailable_families(manifest), ["tidepool"])
+        self.assertEqual(pipeline.unavailable_families(manifest), ["flint"])
 
     def test_budget_and_paid_caps_stop_launches(self) -> None:
         manifest = tasklib.new_manifest("demo", str(self.root / "repo"), "main", start_sha=SHA)
@@ -560,6 +593,173 @@ class PipelineTests(unittest.TestCase):
         self.assertIn("x.py:2", text)
         self.assertIn("Failing commands:", text)
         self.assertIn("exit 1", text)
+
+
+    def test_critic_failure_is_forwarded_and_re_reviewed(self) -> None:
+        self.make_manifest()
+        finding = {
+            "severity": "major",
+            "file": "src/x.py",
+            "line": 7,
+            "message": "design misses quest intent",
+        }
+        api = ScriptedApi(
+            [worker_report(), worker_report(sha=SHA2)],
+            [reviewer_report(), reviewer_report()],
+            [critic_report("FAIL", findings=[finding]), critic_report("PASS")],
+        )
+        result = self.build(api).run_unit("u1")
+        self.assertEqual(result["action"], "merged", result)
+        self.assertEqual(api.launched_critics, 2)
+        worker_prompts = [
+            text for session, text in api.prompts if api.sessions[session]["agent"] == "worker"
+        ]
+        self.assertTrue(any("design misses quest intent" in text for text in worker_prompts))
+        manifest = tasklib.load("demo")
+        unit = manifest["units"]["u1"]
+        self.assertEqual(unit["state"], "merged")
+        self.assertEqual(len(unit["critic_sessions"]), 2)
+        self.assertEqual(len(tasklib.unit_verdicts(unit, "critic")), 2)
+
+    def test_critic_family_differs_from_implementer_and_prefers_reviewer(self) -> None:
+        self.make_manifest()
+        api = ScriptedApi([worker_report()], [reviewer_report()])
+        result = self.build(api).run_unit("u1")
+        self.assertEqual(result["action"], "merged", result)
+        implementer = tasklib.model_family("opencode-go/beam-contributor#low")
+        reviewer_families = {
+            tasklib.model_family(info["model"])
+            for info in api.sessions.values()
+            if info["agent"] == "reviewer"
+        }
+        critic_families = {
+            tasklib.model_family(info["model"])
+            for info in api.sessions.values()
+            if info["agent"] == "critic"
+        }
+        self.assertTrue(critic_families)
+        self.assertNotIn(implementer, critic_families)
+        self.assertTrue(critic_families.isdisjoint(reviewer_families))
+
+    def test_advisory_critic_failure_merges_and_records_followup(self) -> None:
+        self.make_manifest()
+        finding = {"severity": "major", "message": "consider simpler design"}
+        api = ScriptedApi(
+            [worker_report()],
+            [reviewer_report()],
+            [critic_report("FAIL", findings=[finding])],
+        )
+        manifest = tasklib.load("demo")
+        manifest["policy"]["critic"] = "advisory"
+        tasklib.save("demo", manifest)
+        result = self.build(api).run_unit("u1")
+        self.assertEqual(result["action"], "merged", result)
+        unit = tasklib.load("demo")["units"]["u1"]
+        self.assertTrue(any("consider simpler design" in item for item in unit["follow_ups"]))
+
+    def test_critic_blocked_retries_next_family(self) -> None:
+        self.make_manifest()
+        api = ScriptedApi([worker_report()], [reviewer_report()], [critic_report("BLOCKED")])
+        result = self.build(api).run_unit("u1")
+        self.assertEqual(result["action"], "merged", result)
+        self.assertGreaterEqual(api.launched_critics, 2)
+
+    def test_worker_stall_is_interrupted_and_retried_once(self) -> None:
+        class StallOnceApi(ScriptedApi):
+            def wait(self, session: str, **kwargs):
+                if self.sessions[session]["agent"] == "worker" and not getattr(self, "_stalled", False):
+                    self._stalled = True
+                    raise supervision.SessionStalled("no progress", session=session)
+                return None
+
+        self.make_manifest()
+        api = StallOnceApi([worker_report(), worker_report(sha=SHA2)], [reviewer_report()])
+        result = self.build(api).run_unit("u1")
+        self.assertEqual(result["action"], "merged", result)
+        manifest = tasklib.load("demo")
+        unit = manifest["units"]["u1"]
+        self.assertEqual(unit["stall_retries"], 1)
+        self.assertEqual(len(unit["stalls"]), 1)
+        self.assertTrue(any(call.get("outcome") == "stalled" for call in manifest["calls"]))
+        self.assertTrue(api.interrupted)
+        self.assertNotEqual(unit["session"], api.interrupted[0])
+
+    def test_worker_stall_cap_blocks_after_two_retries(self) -> None:
+        class AlwaysStallWorker(ScriptedApi):
+            def wait(self, session: str, **kwargs):
+                if self.sessions[session]["agent"] == "worker":
+                    raise supervision.SessionStalled("still stuck", session=session)
+                return None
+
+        self.make_manifest()
+        api = AlwaysStallWorker(
+            [worker_report(), worker_report(), worker_report()], [reviewer_report()]
+        )
+        result = self.build(api).run_unit("u1")
+        self.assertEqual(result["action"], "blocked", result)
+        unit = tasklib.load("demo")["units"]["u1"]
+        self.assertEqual(unit["stall_retries"], 2)
+        self.assertEqual(len(unit["stalls"]), 3)
+        self.assertIn("stall retry cap", unit["note"])
+
+    def test_worker_rate_limit_switches_model(self) -> None:
+        class RateLimitedOnce(ScriptedApi):
+            def wait(self, session: str, **kwargs):
+                if self.sessions[session]["agent"] == "worker" and not getattr(self, "_limited", False):
+                    self._limited = True
+                    raise supervision.SessionRateLimited("429 Too Many Requests", session=session)
+                return None
+
+        self.make_manifest()
+        api = RateLimitedOnce([worker_report(), worker_report()], [reviewer_report()])
+        result = self.build(api).run_unit("u1")
+        self.assertEqual(result["action"], "merged", result)
+        manifest = tasklib.load("demo")
+        self.assertTrue(any("rate limit" in str(call.get("error") or "") for call in manifest["calls"]))
+        self.assertNotEqual(manifest["units"]["u1"]["model"], "opencode-go/beam-contributor#low")
+
+    def test_critic_cannot_pass_from_implementer_family(self) -> None:
+        self.make_manifest()
+        api = ScriptedApi([worker_report()], [reviewer_report()])
+        result = self.build(api).run_unit("u1")
+        self.assertEqual(result["action"], "merged", result)
+        manifest = tasklib.load("demo")
+        unit = manifest["units"]["u1"]
+        critic_families = tasklib.approved_critic_families(unit)
+        self.assertTrue(critic_families)
+        self.assertNotIn("beam", critic_families)
+
+
+    def test_stalled_worker_fix_retries_in_fresh_session(self) -> None:
+        class StallOnFixApi(ScriptedApi):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.worker_waits = 0
+
+            def wait(self, session: str, **kwargs):
+                if self.sessions[session]["agent"] == "worker":
+                    self.worker_waits += 1
+                    if self.worker_waits == 2:
+                        raise supervision.SessionStalled("fix stalled", session=session)
+                return None
+
+        self.make_manifest()
+        finding = {"severity": "major", "message": "wrong result", "file": "src/x.py"}
+        api = StallOnFixApi(
+            [worker_report(), worker_report(sha=SHA2), worker_report(sha=SHA2)],
+            [reviewer_report("FAIL", findings=[finding], exit_code=1), reviewer_report()],
+        )
+        result = self.build(api).run_unit("u1")
+        self.assertEqual(result["action"], "merged", result)
+        manifest = tasklib.load("demo")
+        unit = manifest["units"]["u1"]
+        self.assertEqual(unit["stall_retries"], 1)
+        self.assertEqual(len(unit["stalls"]), 1)
+        worker_sessions = [
+            sid for sid, info in api.sessions.items() if info["agent"] == "worker"
+        ]
+        self.assertGreaterEqual(len(worker_sessions), 2)
+        self.assertNotEqual(worker_sessions[0], unit["session"])
 
 
 if __name__ == "__main__":

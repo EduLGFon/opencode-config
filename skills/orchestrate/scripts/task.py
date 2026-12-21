@@ -45,6 +45,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         policy=args.policy,
         budget_usd=args.budget,
         start_sha=args.start_sha,
+        critic=getattr(args, "critic", "required"),
     )
     tasklib.ensure_dirs(args.task)
     tasklib.save(args.task, manifest)
@@ -306,6 +307,7 @@ def build_parser() -> argparse.ArgumentParser:
     init.add_argument("--repo", required=True)
     init.add_argument("--ref", required=True)
     init.add_argument("--policy", choices=sorted(tasklib.POLICIES), default="default")
+    init.add_argument("--critic", choices=sorted(tasklib.CRITIC_MODES), default="required")
     init.add_argument("--budget", type=float)
     init.add_argument("--start-sha")
     init.add_argument("--force", action="store_true")

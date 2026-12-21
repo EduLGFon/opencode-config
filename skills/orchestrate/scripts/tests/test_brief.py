@@ -377,5 +377,32 @@ class BriefTestCase(unittest.TestCase):
         self.assertIn("Worker session: ses_AAA111", out)
 
 
+    def test_critic_brief_carries_quest_spec_and_rubric(self):
+        fields = self.worker_fields(worker_sha="def5678")
+        fields["reports"] = ["reports/u1-reviewer-1.json"]
+        slug = self.make_manifest({"u1": fields})
+        manifest = tasklib.load(slug)
+        manifest["quest"] = {
+            "id": "q1",
+            "program": "demo",
+            "spec": "/tmp/specs/q1.md",
+            "objective": "make checkout retries idempotent",
+        }
+        tasklib.save(slug, manifest)
+        code, out, err = self.run_brief(
+            ["--task", slug, "--unit", "u1", "--role", "critic"]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("# Critic brief:", out)
+        self.assertIn("Quest objective: make checkout retries idempotent", out)
+        self.assertIn("Quest spec: /tmp/specs/q1.md", out)
+        self.assertIn("Reviewer PASS report:", out)
+        self.assertIn("PASS requires zero blockers and zero majors", out)
+        self.assertIn("FAIL requires at least one blocker or major", out)
+        self.assertIn("No style, naming, formatting", out)
+        self.assertIn('"role": "critic"', out)
+        self.assertIn("family is required", out)
+
+
 if __name__ == "__main__":
     unittest.main()

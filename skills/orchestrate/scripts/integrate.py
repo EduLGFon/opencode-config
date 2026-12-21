@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 
 import gate
+import supervision
 import tasklib
 
 SKILL_DIR = Path(__file__).resolve().parent
@@ -73,20 +74,18 @@ def compact_rows(rows: list[dict]) -> list[dict]:
 def run_check(cmd: str, cwd: Path, timeout: int) -> dict:
     started = time.monotonic()
     try:
-        proc = subprocess.run(
+        result = supervision.run_process_group(
             cmd,
+            cwd=cwd,
             shell=True,
-            cwd=str(cwd),
-            text=True,
-            capture_output=True,
-            timeout=timeout,
-            check=False,
+            timeout_s=timeout,
+            heartbeat=supervision.heartbeat_path(),
         )
-        code = proc.returncode
-        output = (proc.stdout + "\n" + proc.stderr).strip()
-    except subprocess.TimeoutExpired as error:
-        code = 124
-        output = f"timeout after {timeout}s: {error}"
+        code = int(result["exit"])
+        output = (result["stdout"] + "\n" + result["stderr"]).strip()
+        if result.get("timed_out"):
+            code = 124
+            output = f"timeout after {timeout}s (process group killed)\n{output}"
     except OSError as error:
         code = 1
         output = f"cannot run: {error}"

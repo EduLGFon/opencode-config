@@ -1,6 +1,6 @@
 # Structured reports and model responses
 
-Every worker, reviewer, explore and utility session ends with a structured report.
+Every worker, reviewer, critic, explore and utility session ends with a structured report.
 The prose stays for humans; the JSON is the contract that the orchestrator,
 manifest and gates parse. A report without the JSON block is incomplete evidence.
 
@@ -37,19 +37,22 @@ block. Do not split it across blocks and do not wrap it in another object.
 | `version` | 1 | 1 | 1 |
 | `unit` | yes | yes | yes |
 | `role` | yes | yes | yes |
-| `status` | DONE, BLOCKED, NO-OP | PASS, FAIL, BLOCKED | DONE, BLOCKED, NO-OP |
+| `status` | DONE, BLOCKED, NO-OP | reviewer: PASS, FAIL, BLOCKED; critic: PASS, FAIL, BLOCKED | DONE, BLOCKED, NO-OP |
 | `sha` | HEAD SHA or null | reviewed SHA or null | null |
 | `files` | yes | yes | yes |
-| `commands` | at least 1, each with integer `exit` | at least 1 | optional |
-| `acceptance` | at least 1, each with boolean `pass` | at least 1 | optional |
+| `commands` | at least 1, each with integer `exit` | reviewer at least 1; critic optional | optional |
+| `acceptance` | at least 1, each with boolean `pass` | reviewer at least 1; critic optional | optional |
 | `findings` | optional | required list | optional |
-| `family` | optional | yes, reviewer's model family | optional |
+| `family` | optional | yes, verdict role's model family | optional |
 | `usage` | optional | optional | optional |
 | `model`, `tier` | recommended | recommended | recommended |
 
 Findings use `blocker`, `major`, `minor` or `nit`; each needs `message` and should
-carry `file` and `line` when possible. A PASS requires zero blockers and zero
-majors. A DONE requires every command to exit 0 and every acceptance item to pass.
+carry `file` and `line` when possible. Critic findings may add an optional
+`category` (objective, design, scope, risk, evidence, maintainability). A PASS
+requires zero blockers and zero majors. Critic FAIL requires at least one blocker
+or major. A DONE requires every command to exit 0 and every acceptance item to
+pass.
 
 ### Status semantics
 
@@ -61,6 +64,9 @@ majors. A DONE requires every command to exit 0 and every acceptance item to pas
 - Reviewer `PASS`: independent review with green commands and no blocker/major.
 - Reviewer `FAIL`: at least one blocker or major, or a failed check.
 - Reviewer `BLOCKED`: independence or environment failure. Never count as PASS.
+- Critic `PASS`: quest intent/design review with no blocker or major. Critic
+  `FAIL`: at least one concrete blocker or major; minor/nit are advisory.
+  Critic `BLOCKED`: independence/context/environment failure; never PASS.
 
 ### Size budget
 
@@ -91,20 +97,29 @@ call with model/tier/tokens/cost, and advances the unit:
   the pipeline also records `tokens_reasoning` and `cache_read`. `task.py usage`
   and the budget then reflect real spend.
 - explore DONE -> `review_ready` when it wrote files, otherwise `noop`; BLOCKED -> `blocked`
-- reviewer PASS -> `reviewing` until the required independent families have passed;
-  then `passed` and `reviewed_sha` is pinned
+- reviewer PASS -> `reviewing` until required independent families pass; then
+  `reviewed_sha` is pinned and state becomes `critiquing` when critic policy is
+  required, else `passed`
 - reviewer FAIL -> `changes_requested`
 - reviewer BLOCKED -> state unchanged, note appended
+- critic PASS (independent, current SHA) -> `passed` when reviewers are complete
+- critic FAIL -> `changes_requested` when policy is `required`; under `advisory`
+  blockers/majors become follow-ups and state advances to `passed`
+- critic BLOCKED -> state unchanged, note appended
 
 The latest report per role is authoritative. A report for an older SHA never
-counts toward a PASS.
+counts toward a PASS. Critic verdicts also require the reviewed SHA and role
+`critic`; both verdict roles are stored together in `unit.verdicts`.
 
 ## Independence
 
-The reviewer brief names the implementer's model and family. A reviewer report
-whose `family` equals `implementer_family` is discarded; it cannot count toward
-PASS. Risk units need two PASS verdicts from two distinct families other than the
-implementer's. Reviewers do not share findings; disagreement is FAIL.
+The verdict briefs name the implementer's model and family. A reviewer or critic
+report whose `family` equals `implementer_family` is discarded; it cannot count
+toward PASS. Risk units need two reviewer PASS verdicts from two distinct families
+other than the implementer's. Reviewers do not share findings; disagreement is
+FAIL. The critic must differ from the implementer and prefers a distinct reviewer
+family; under `tier2-only` risk units it may share a reviewer family when the
+three-family pool is exhausted.
 
 Under `tier2-only`, reviewer families come from the tier-2 pool. Under `default`,
 prefer a free different family; a tier-2 reviewer only after the owner has explicitly

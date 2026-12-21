@@ -85,6 +85,8 @@ def known_sessions(manifest: dict) -> dict[str, str]:
             known[unit["session"]] = uid
         for session in unit.get("reviewer_sessions") or []:
             known.setdefault(session, uid)
+        for session in unit.get("critic_sessions") or []:
+            known.setdefault(session, uid)
         for session in unit.get("pipeline_sessions") or []:
             known.setdefault(session, uid)
     for call in manifest.get("calls") or []:

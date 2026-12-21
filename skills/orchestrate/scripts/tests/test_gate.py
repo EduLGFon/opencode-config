@@ -86,6 +86,7 @@ class GateTests(unittest.TestCase):
         worker_exit: int = 0,
         acceptance_pass: bool = True,
         slug: str = "demo",
+        critic_family: str | None = None,
     ) -> list[str]:
         reports = self.report_dir(slug)
         worker = {
@@ -125,6 +126,24 @@ class GateTests(unittest.TestCase):
             relative = f"reports/u1-reviewer-{index}.json"
             (self.state / slug / relative).write_text(json.dumps(reviewer, indent=2) + "\n")
             paths.append(relative)
+        if critic_family:
+            critic = {
+                "version": 1,
+                "unit": "u1",
+                "role": "critic",
+                "status": "PASS",
+                "sha": head,
+                "family": critic_family,
+                "files": [],
+                "findings": findings or [],
+                "usage": {"tokens_in": 10, "tokens_out": 5},
+                "model": "opencode/muse-ember-1.1-free#high",
+                "tier": 0,
+            }
+            (self.state / slug / "reports/u1-critic.json").write_text(
+                json.dumps(critic, indent=2) + "\n"
+            )
+            paths.append("reports/u1-critic.json")
         return paths
 
     def build_task(
@@ -148,11 +167,13 @@ class GateTests(unittest.TestCase):
         worker: str | None = None,
         calls: list[dict] | None = None,
         write_reports: bool = True,
+        critic: str = "off",
+        critic_family: str | None = "muse",
     ) -> dict:
         slug = "demo"
         reviewed = head if reviewed is None else reviewed
         worker = reviewed if worker is None else worker
-        manifest = tasklib.new_manifest(slug, str(self.repo), "main", policy=policy)
+        manifest = tasklib.new_manifest(slug, str(self.repo), "main", policy=policy, critic=critic)
         reports: list[str] = []
         if write_reports:
             reports = self.write_reports(
@@ -161,6 +182,7 @@ class GateTests(unittest.TestCase):
                 findings=findings,
                 worker_exit=worker_exit,
                 acceptance_pass=acceptance_pass,
+                critic_family=critic_family if critic == "required" else None,
             )
         unit = tasklib.unit_template(
             "u1",
@@ -179,9 +201,10 @@ class GateTests(unittest.TestCase):
             reports=reports,
             merge_sha=head if merged else None,
         )
-        unit["reviewer_verdicts"] = [
+        unit["verdicts"] = [
             {
                 "at": "2026-11-17T17:30:00Z",
+                "role": "reviewer",
                 "verdict": "PASS",
                 "family": family,
                 "sha": reviewed,
@@ -190,6 +213,18 @@ class GateTests(unittest.TestCase):
             }
             for family in families
         ]
+        if critic == "required" and critic_family:
+            unit["verdicts"].append(
+                {
+                    "at": "2026-11-17T17:35:00Z",
+                    "role": "critic",
+                    "verdict": "PASS",
+                    "family": critic_family,
+                    "sha": reviewed,
+                    "model": "opencode/muse-ember-1.1-free#high",
+                    "notes": "",
+                }
+            )
         manifest["units"]["u1"] = unit
         manifest["calls"] = calls or []
         directory = self.state / slug
@@ -304,7 +339,7 @@ class GateTests(unittest.TestCase):
         wt = self.add_worktree()
         head = self.commit(wt, "src/feature.py", "x = 1\n")
         manifest = self.build_task(wt, head, families=("beam",))
-        manifest["units"]["u1"]["reviewer_verdicts"][0]["family"] = "ghost"
+        manifest["units"]["u1"]["verdicts"][0]["family"] = "ghost"
         self.save_manifest(manifest)
         proc, payload = self.unit_gate()
         self.assertEqual(proc.returncode, 1, proc.stderr)
@@ -317,7 +352,7 @@ class GateTests(unittest.TestCase):
         wt = self.add_worktree()
         head = self.commit(wt, "src/feature.py", "x = 1\n")
         manifest = self.build_task(wt, head, families=("beam",))
-        manifest["units"]["u1"]["reviewer_verdicts"][0]["sha"] = self.base
+        manifest["units"]["u1"]["verdicts"][0]["sha"] = self.base
         self.save_manifest(manifest)
         proc, payload = self.unit_gate()
         self.assertEqual(proc.returncode, 1, proc.stderr)
@@ -621,13 +656,69 @@ class GateTests(unittest.TestCase):
         head = self.commit(wt, "src/feature.py", "x = 1\n")
         manifest = self.build_task(wt, head, state="merged", merged=True)
         manifest["units"]["u1"]["reviewed_sha"] = None
-        manifest["units"]["u1"]["reviewer_verdicts"] = []
+        manifest["units"]["u1"]["verdicts"] = []
         path = self.state / "demo" / "task.json"
         path.write_text(json.dumps(manifest, indent=2) + "\n")
         proc, payload = self.gate("owner", "--task", "demo")
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertFalse(payload["pass"])
         self.assertTrue(any("reviewed_sha" in error for error in payload["errors"]))
+
+    def test_critic_required_pass_and_missing_verdict_fail(self) -> None:
+        wt = self.add_worktree()
+        head = self.commit(wt, "src/feature.py", "x = 1\n")
+        manifest = self.build_task(wt, head, critic="required", critic_family="muse")
+        proc, payload = self.unit_gate()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(self.check(payload, "critic_verdicts")["pass"])
+        manifest["units"]["u1"]["verdicts"] = [
+            verdict
+            for verdict in manifest["units"]["u1"]["verdicts"]
+            if verdict.get("role") == "reviewer"
+        ]
+        self.save_manifest(manifest)
+        proc, payload = self.unit_gate()
+        self.assertEqual(proc.returncode, 1)
+        self.assertFalse(self.check(payload, "critic_verdicts")["pass"])
+        self.assertIn("0/1 independent critic PASS", self.check(payload, "critic_verdicts")["detail"])
+
+    def test_critic_stale_or_blocking_report_fails_gate(self) -> None:
+        wt = self.add_worktree()
+        head = self.commit(wt, "src/feature.py", "x = 1\n")
+        manifest = self.build_task(wt, head, critic="required", critic_family="muse")
+        manifest["units"]["u1"]["verdicts"][-1]["sha"] = self.base
+        self.save_manifest(manifest)
+        proc, payload = self.unit_gate()
+        self.assertEqual(proc.returncode, 1)
+        self.assertFalse(self.check(payload, "critic_verdicts")["pass"])
+
+        manifest = self.build_task(wt, head, critic="required", critic_family="muse")
+        report_path = self.state / "demo" / "reports" / "u1-critic.json"
+        report = json.loads(report_path.read_text())
+        report["findings"] = [{"severity": "major", "message": "design flaw"}]
+        report_path.write_text(json.dumps(report))
+        proc, payload = self.unit_gate()
+        self.assertEqual(proc.returncode, 1)
+        self.assertFalse(self.check(payload, "critic_verdicts")["pass"])
+        self.assertIn("design flaw", self.check(payload, "critic_verdicts")["detail"])
+
+    def test_owner_gate_requires_critic_pass_when_required(self) -> None:
+        wt = self.add_worktree()
+        head = self.commit(wt, "src/feature.py", "x = 1\n")
+        manifest = self.build_task(
+            wt, head, state="merged", merged=True, critic="required", critic_family="muse"
+        )
+        proc, payload = self.gate("owner", "--task", "demo")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        manifest["units"]["u1"]["verdicts"] = [
+            verdict
+            for verdict in manifest["units"]["u1"]["verdicts"]
+            if verdict.get("role") == "reviewer"
+        ]
+        self.save_manifest(manifest)
+        proc, payload = self.gate("owner", "--task", "demo")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("critic", " ".join(payload.get("errors", []) + payload.get("findings", [])))
 
     def test_help(self) -> None:
         proc = run([sys.executable, str(SCRIPT), "--help"])

@@ -9,10 +9,10 @@ the rest of this file is the contract it enforces. A green manual review without
 green `gate.py unit` is not G2.
 
 `pipeline.py run-unit` performs this procedure automatically: launch the worker,
-extract and ingest its report, launch independent reviewers, forward blockers and
-majors to the same worker session, re-review, then run the gate. The manual
-procedure below is the contract it follows and the fallback when the pipeline
-stops.
+extract and ingest its report, launch independent reviewers, run the blocking
+critic after all required reviewers PASS, forward blockers and majors to the same
+worker session, re-review and re-critique, then run the gate. The manual procedure
+below is the contract it follows and the fallback when the pipeline stops.
 
 ## 1. Worker completion
 
@@ -158,6 +158,19 @@ reviewer edit would add a writer to the review path, break SHA pinning, and, for
 risk units, leak one reviewer's findings into the worktree before the second
 independent reviewer sees it.
 
+## 10. Critic after reviewers
+
+After all required reviewers PASS for the reviewed SHA (new manifests default
+`policy.critic: required`), launch `critic` with `references/briefs.md` and a
+family different from the implementer's (prefer a family not used by reviewers).
+The critic checks quest intent fit, design/contracts, hidden assumptions, risk,
+scope discipline and evidence gaps. It does not repeat reviewer test work by
+default and reports no style findings. PASS requires zero blocker/major; FAIL
+requires at least one blocker/major and triggers worker fix -> reviewer re-PASS ->
+critic re-run. Under `advisory`, critic blockers become follow-ups; `off` skips
+the critic. `gate.py unit` fails closed without critic PASS on the reviewed SHA
+when required.
+
 ## G2 checklist
 
 - [ ] `gate.py unit` PASS (mechanical checks below)
@@ -172,6 +185,7 @@ independent reviewer sees it.
 - [ ] risk-appropriate checks pass: scoped for normal, full suite for risk units
 - [ ] behavior changes covered by tests or explicit manual evidence
 - [ ] reviewer PASS, no blocker or major, evidence includes commands and exit codes
+- [ ] critic PASS for the reviewed SHA when policy requires it; no blocker/major
 - [ ] every changed file examined; each finding names a concrete failure
 - [ ] review scope matched risk: diff-only for normal, full suite for risk units
 - [ ] flakes recorded, not silently passed

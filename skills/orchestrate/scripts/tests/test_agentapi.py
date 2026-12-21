@@ -133,16 +133,23 @@ class CliWiringTests(unittest.TestCase):
             agentapi.AgentApi(timeout=5).call("get", "/api/session/x")
         self.assertIn("boom", str(caught.exception))
 
-    def test_wait_falls_back_to_session_idle_event(self) -> None:
+    def test_wait_returns_when_session_finished(self) -> None:
         body = """case "$*" in
-  *"/api/experimental/session/"*"/wait"*) echo "wait missing" >&2; exit 4 ;;
   *"/api/session/active"*) echo '{"data":{"ses_x":{}}}' ;;
-  *"/api/event"*) printf 'data: {"type":"session.idle","data":{"sessionID":"ses_x"}}\n' ;;
-  *"/api/session/ses_x"*) echo '{"data":{"id":"ses_x"}}' ;;
+  *"/api/session/ses_x"*) echo '{"data":{"id":"ses_x","outcome":"succeeded"}}' ;;
   *) echo '{}' ;;
 esac"""
         self.fake(body)
-        agentapi.AgentApi(timeout=5).wait("ses_x")
+        self.assertEqual(agentapi.AgentApi(timeout=5).wait("ses_x"), "succeeded")
+
+    def test_wait_event_reads_idle_stream(self) -> None:
+        body = """case "$*" in
+  *"/api/session/active"*) echo '{"data":{"ses_x":{}}}' ;;
+  *"/api/event"*) printf 'data: {"type":"session.idle","data":{"sessionID":"ses_x"}}\n' ;;
+  *) echo '{}' ;;
+esac"""
+        self.fake(body)
+        agentapi.AgentApi(timeout=5).wait_event("ses_x")
 
     def test_create_session_sends_model_and_location(self) -> None:
         capture = self.bin / "args.json"

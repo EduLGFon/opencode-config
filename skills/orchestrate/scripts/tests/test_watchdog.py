@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""Tests for scripts/watchdog.py stale-lease backup reaper."""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import programlib  # noqa: E402
+import supervision  # noqa: E402
+import tasklib  # noqa: E402
+import watchdog  # noqa: E402
+
+SHA = "a" * 40
+OLD = "2026-01-01T00:00:00Z"
+NOW = tasklib.parse_time("2026-01-02T01:00:00Z").timestamp()
+
+
+class FakeApi:
+    def __init__(self) -> None:
+        self.interrupted: list[str] = []
+        self.cancelled: list[str] = []
+
+    def interrupt(self, session: str) -> None:
+        self.interrupted.append(session)
+
+    def cancel_session_jobs(self, session: str) -> list[str]:
+        self.cancelled.append(session)
+        return ["job_1"]
+
+
+class WatchdogTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory(dir="/tmp/opencode")
+        self.root = Path(self.temp.name)
+        self.old_root = tasklib.ROOT
+        tasklib.ROOT = self.root
+        self.addCleanup(self._cleanup)
+        self.api = FakeApi()
+        self.killed: list[tuple] = []
+
+    def _cleanup(self) -> None:
+        tasklib.ROOT = self.old_root
+        self.temp.cleanup()
+
+    def kill_fn(self, pgid, grace_s=2.0):
+        self.killed.append((pgid, grace_s))
+        return ["SIGTERM"]
+
+    def make_program(self, quest_state: str = "active") -> None:
+        repo = self.root / "repo"
+        repo.mkdir()
+        programlib.init_program("demo", str(repo), "main")
+        plan = self.root / "q1.plan.json"
+        plan.write_text(
+            json.dumps(
+                {
+                    "task": "ignored",
+                    "target": {"repo": str(repo), "ref": "main"},
+                    "units": [{"id": "u1", "objective": "x", "owned_paths": ["src/x.py"]}],
+                }
+            )
+        )
+        programlib.add_quest("demo", "q1", str(plan))
+        program = programlib.load("demo")
+        program["quests"][0]["state"] = quest_state
+        program["quests"][0]["task"] = "demo-q1"
+        programlib.save(program)
+
+    def make_task(self, task: str = "demo-q1") -> None:
+        manifest = tasklib.new_manifest(task, str(self.root / "repo"), "main", start_sha=SHA)
+        unit = tasklib.unit_template(
+            "u1", "x", ["src/x.py"], state="running", session="ses_worker"
+        )
+        unit["reviewer_sessions"] = ["ses_reviewer"]
+        unit["critic_sessions"] = ["ses_critic"]
+        manifest["units"]["u1"] = unit
+        tasklib.ensure_dirs(task)
+        tasklib.save(task, manifest)
+
+    def test_stale_child_lease_kills_group_cleans_sessions_and_blocks_program(self) -> None:
+        self.make_program()
+        self.make_task()
+        store = programlib.supervision.LeaseStore(programlib.leases_dir("demo"))
+        store.write(
+            "child-q1-1",
+            {
+                "kind": "run-child",
+                "program": "demo",
+                "quest": "q1",
+                "task": "demo-q1",
+                "owner_pid": 999999,
+                "pid": 54321,
+                "pgid": 54321,
+                "heartbeat_at": OLD,
+                "state": "active",
+            },
+        )
+        result = watchdog.scan(
+            self.root,
+            now=NOW,
+            stale_seconds=60,
+            alive_fn=lambda pid: False,
+            kill_fn=self.kill_fn,
+            api_factory=lambda: self.api,
+        )
+        self.assertEqual(len(result["actions"]), 1)
+        action = result["actions"][0]
+        self.assertEqual(action["action"], "killed_process_group")
+        self.assertEqual(self.killed[0][0], 54321)
+        self.assertIn("ses_worker", self.api.interrupted)
+        self.assertIn("ses_reviewer", self.api.interrupted)
+        self.assertIn("ses_critic", self.api.interrupted)
+        self.assertIn("ses_worker", self.api.cancelled)
+        self.assertFalse(store.path_for("child-q1-1").exists())
+        program = programlib.load("demo")
+        self.assertEqual(program["state"], "blocked")
+        self.assertEqual(program["quests"][0]["state"], "blocked")
+        self.assertTrue((programlib.program_dir("demo") / "stop-card.json").exists())
+        manifest = tasklib.load("demo-q1")
+        self.assertEqual(manifest["units"]["u1"]["state"], "blocked")
+        self.assertTrue((self.root / "watchdog-events.jsonl").exists())
+
+    def test_stale_session_lease_is_stopped(self) -> None:
+        self.make_task("plain")
+        store = supervision.LeaseStore(tasklib.task_dir("plain") / "leases")
+        store.write(
+            "ses_dead",
+            {
+                "kind": "session",
+                "task": "plain",
+                "session": "ses_dead",
+                "owner_pid": 999999,
+                "heartbeat_at": OLD,
+                "state": "active",
+            },
+        )
+        result = watchdog.scan(
+            self.root,
+            now=NOW,
+            alive_fn=lambda pid: False,
+            kill_fn=self.kill_fn,
+            api_factory=lambda: self.api,
+        )
+        self.assertEqual(result["actions"][0]["action"], "stopped_session")
+        self.assertEqual(self.api.interrupted, ["ses_dead"])
+        self.assertEqual(self.api.cancelled, ["ses_dead"])
+
+    def test_fresh_lease_is_skipped_and_dry_run_does_not_act(self) -> None:
+        self.make_program()
+        self.make_task()
+        store = programlib.supervision.LeaseStore(programlib.leases_dir("demo"))
+        fresh = {
+            "kind": "run-child",
+            "program": "demo",
+            "quest": "q1",
+            "task": "demo-q1",
+            "owner_pid": 1234,
+            "pgid": 1234,
+            "heartbeat_at": "2026-01-02T00:59:30Z",
+            "state": "active",
+        }
+        store.write("fresh", fresh)
+        result = watchdog.scan(
+            self.root,
+            now=NOW,
+            stale_seconds=60,
+            alive_fn=lambda pid: True,
+            kill_fn=self.kill_fn,
+            api_factory=lambda: self.api,
+        )
+        self.assertEqual(result["actions"], [])
+        self.assertTrue(store.path_for("fresh").exists())
+
+        stale = dict(fresh, owner_pid=999999, heartbeat_at=OLD)
+        store.write("stale", stale)
+        dry = watchdog.scan(
+            self.root,
+            now=NOW,
+            stale_seconds=60,
+            alive_fn=lambda pid: False,
+            kill_fn=self.kill_fn,
+            api_factory=lambda: self.api,
+            dry_run=True,
+        )
+        self.assertEqual(dry["actions"][0]["action"], "would_reap")
+        self.assertEqual(self.killed, [])
+        self.assertTrue(store.path_for("stale").exists())
+
+    def test_done_lease_is_ignored(self) -> None:
+        self.make_program()
+        store = programlib.supervision.LeaseStore(programlib.leases_dir("demo"))
+        store.write(
+            "done",
+            {
+                "kind": "run-child",
+                "owner_pid": 999999,
+                "pgid": 123,
+                "state": "done",
+                "heartbeat_at": OLD,
+            },
+        )
+        result = watchdog.scan(
+            self.root, now=NOW, alive_fn=lambda pid: False, kill_fn=self.kill_fn
+        )
+        self.assertEqual(result["actions"], [])
+        self.assertTrue(store.path_for("done").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

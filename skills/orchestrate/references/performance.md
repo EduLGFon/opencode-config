@@ -16,7 +16,7 @@ cites the skill text that creates the cost.
 | Full review for low-risk units | Normal-risk units still get build/format/lint/test + one reviewer | `verification.md` §6; `models.md` risk table |
 | Serial waves and integration | One unit at a time through rebase, checks, merge, smoke | `SKILL.md` §1, §7; `integration.md` §1 |
 | Re-review after rebase | range-diff `!`/`-`/`+` forces a fresh review round | `integration.md` §3 |
-| Stall detection next turn only | No kill/status tool; hung children run until orchestrator's next turn | `SKILL.md` §6; `escalation.md` Stalls |
+| Supervisor watchdogs + bounded waits | Each quest child process group, session and shell job has leases, heartbeats and deadlines | `program.md`; `pipeline.md` |
 | Repeated catalog loads | `references/models.md` refresh + `validate-models.py` per task | `models.md` refresh rules; `SKILL.md` §1.5 |
 | Exploration per unit | One Explore brief per unit re-reads the same repo | `briefs.md` Explore brief; `SKILL.md` §1 |
 | Large output reports in chat | Full logs pasted instead of summarized | `briefs.md` Report; `SKILL.md` §8 |
@@ -37,7 +37,7 @@ cites the skill text that creates the cost.
 | 9 | Output budgets: report length caps; findings minors/nits <= 5 each | `briefs.md` Report handling; `verification.md` §6 | Smaller reports, less chat tokens | S | Low |
 | 10 | Command evidence as summary; full logs as files in evidence dir | `briefs.md` Report; `verification.md` §4 | Less inline log text | S | Low |
 | 11 | Skip re-review when range-diff shows `=` only | `integration.md` §3 | Avoids redundant review rounds | S | Medium |
-| 12 | Stall watch via manifest timestamps + `task.py status` | `escalation.md` Stalls; `tasklib.status` | Earlier stall detection | M | Low |
+| 12 | Bounded session waits, process-group timeouts and supervisor/watchdog leases | `supervision.py`, `program.py run`, `watchdog.py` | No unbounded hangs; earlier stall detection | M | Low |
 
 ## 3. Context packet design
 
@@ -130,7 +130,9 @@ All figures are planning estimates, not measured facts.
 - [x] Session IDs recorded at launch and printed in briefs, so silent children stay addressable.
 - [x] Orphan detection: `supervise.py orphans` finds shell jobs whose owning session is idle; `full_codemode` enables the native session+job+subagent interrupt.
 - [x] File-pointer briefs and hidden child reports: `brief.py --out`, pipeline-extracted JSON, one-line orchestrator wake.
-- [x] Deterministic `pipeline.py` loop with API root sessions, failure forwarding, caps and real usage capture.
+- [x] Deterministic `pipeline.py` loop with API root sessions, reviewer+critic flow, failure forwarding, caps and real usage capture.
+- [x] Ordered pre-planned `program.py` runner with deterministic handoffs and stop cards, no LLM in the normal path.
+- [x] Bounded session waits and process-group timeouts plus per-run supervisor and backup `watchdog.py` stale-lease reaper.
 - [x] One-shot `integrate.py` for premerge, rebase, range-diff, merge and smoke.
 - [x] `watch.py --quiet` and no duplicate `task.py status` per turn.
 - [x] Read allowlist for the orchestrator; source, diff and screenshot reads go to explore/reviewer.

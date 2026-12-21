@@ -201,19 +201,16 @@ def valid_sha(value) -> bool:
     return value is not None and tasklib.SHA_RE.fullmatch(str(value)) is not None
 
 
-def verdicts(unit: dict) -> list[dict]:
-    values = unit.get("reviewer_verdicts", [])
-    if not isinstance(values, list):
-        return []
-    return [value for value in values if isinstance(value, dict)]
+def verdicts(unit: dict, role: str = "reviewer") -> list[dict]:
+    return tasklib.unit_verdicts(unit, role)
 
 
-def counted_verdicts(unit: dict) -> list[tuple[str, object]]:
+def counted_verdicts(unit: dict, role: str = "reviewer") -> list[tuple[str, object]]:
     """PASS verdicts from independent families pinned to the reviewed SHA."""
     implementer = unit.get("implementer_family")
     reviewed = unit.get("reviewed_sha")
     result: list[tuple[str, object]] = []
-    for verdict in verdicts(unit):
+    for verdict in verdicts(unit, role):
         if verdict.get("verdict") != "PASS":
             continue
         family = tasklib.model_family(verdict.get("model")) or verdict.get("family")
@@ -227,14 +224,14 @@ def counted_verdicts(unit: dict) -> list[tuple[str, object]]:
     return result
 
 
-def verdict_summary(unit: dict) -> tuple[list[str], list[str], list[str]]:
+def verdict_summary(unit: dict, role: str = "reviewer") -> tuple[list[str], list[str], list[str]]:
     """Return (independent families, same-family families, stale-sha families)."""
     implementer = unit.get("implementer_family")
     reviewed = unit.get("reviewed_sha")
     families: list[str] = []
     same: list[str] = []
     stale: list[str] = []
-    for verdict in verdicts(unit):
+    for verdict in verdicts(unit, role):
         if verdict.get("verdict") != "PASS":
             continue
         family = tasklib.model_family(verdict.get("model")) or verdict.get("family")
@@ -251,20 +248,22 @@ def verdict_summary(unit: dict) -> tuple[list[str], list[str], list[str]]:
     return families, same, stale
 
 
-def verdict_report_problems(unit: dict, reviewer_reports: list[dict]) -> list[str]:
+def verdict_report_problems(
+    unit: dict, role_reports: list[dict], role: str = "reviewer"
+) -> list[str]:
     """Every counted PASS verdict must have an ingested PASS report with the same family and SHA."""
     supported = {
         (report.get("family"), report.get("sha"))
-        for report in reviewer_reports
+        for report in role_reports
         if report.get("status") == "PASS"
     }
     problems: list[str] = []
     seen: set[tuple[str, object]] = set()
-    for family, sha in counted_verdicts(unit):
+    for family, sha in counted_verdicts(unit, role):
         if (family, sha) in supported or (family, sha) in seen:
             continue
         seen.add((family, sha))
-        problems.append(f"verdict {family}@{sha} has no matching PASS reviewer report")
+        problems.append(f"verdict {family}@{sha} has no matching PASS {role} report")
     return problems
 
 
@@ -300,10 +299,13 @@ def g2_checks(manifest: dict, slug: str, uid: str) -> tuple[list[dict], list[str
         fail("unit_state", f"unknown or malformed unit: {uid}")
         return checks, findings, None
     state = unit.get("state")
-    if state in ("review_ready", "reviewing", "passed"):
+    if state in ("review_ready", "reviewing", "critiquing", "passed"):
         ok("unit_state", f"{uid} state is {state}")
     else:
-        fail("unit_state", f"{uid} state is {state!r}, expected review_ready/reviewing/passed")
+        fail(
+            "unit_state",
+            f"{uid} state is {state!r}, expected review_ready/reviewing/critiquing/passed",
+        )
 
     reports, missing = load_reports(slug, unit)
     worker = latest_role(reports, "worker")
@@ -527,6 +529,48 @@ def g2_checks(manifest: dict, slug: str, uid: str) -> tuple[list[dict], list[str
             "review_verdicts",
             f"{len(families)}/{required} independent PASS families: {', '.join(families)}",
         )
+
+    critic_mode = tasklib.critic_mode(manifest)
+    if critic_mode != "required":
+        ok("critic_verdicts", f"critic not required (mode {critic_mode})")
+    else:
+        critic_reports = [report for report in reports if report.get("role") == "critic"]
+        cfamilies, csame, cstale = verdict_summary(unit, "critic")
+        critic_problems: list[str] = []
+        if len(cfamilies) < 1:
+            critic_problems.append(
+                f"0/1 independent critic PASS (got {', '.join(cfamilies) or 'none'})"
+            )
+        if csame:
+            critic_problems.append(
+                "implementer family critic verdict(s): " + ", ".join(csame)
+            )
+        if cstale and not cfamilies:
+            critic_problems.append("critic verdict(s) for another SHA: " + ", ".join(cstale))
+        critic_problems.extend(verdict_report_problems(unit, critic_reports, "critic"))
+        for report in critic_reports:
+            report_sha = report.get("sha")
+            if reviewed_sha and isinstance(report_sha, str) and report_sha != reviewed_sha:
+                continue
+            report_findings = report.get("findings", [])
+            if not isinstance(report_findings, list):
+                critic_problems.append(
+                    f"{report.get('_path', 'critic report')}: findings is not a list"
+                )
+                continue
+            for finding in report_findings:
+                if isinstance(finding, dict) and finding.get("severity") in ("blocker", "major"):
+                    critic_problems.append(
+                        f"{report.get('_path', 'critic report')}: "
+                        f"{finding.get('severity')} finding: {finding.get('message', '')}"
+                    )
+        if critic_problems:
+            fail("critic_verdicts", "; ".join(critic_problems))
+        else:
+            ok(
+                "critic_verdicts",
+                f"1/1 independent critic PASS: {', '.join(cfamilies)}",
+            )
 
     evidence_problems: list[str] = []
     if worker is None:
@@ -790,6 +834,14 @@ def cmd_owner(args: argparse.Namespace) -> int:
             merged_problems.append(
                 f"{uid}: implementer family counted: {', '.join(same)}"
             )
+        if tasklib.critic_mode(manifest) == "required":
+            cfamilies, csame, _cstale = verdict_summary(unit, "critic")
+            if len(cfamilies) < 1:
+                merged_problems.append(f"{uid}: 0/1 independent critic PASS")
+            if csame:
+                merged_problems.append(
+                    f"{uid}: implementer family critic counted: {', '.join(csame)}"
+                )
     checks.append(
         {
             "name": "merged_units",

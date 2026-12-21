@@ -57,6 +57,27 @@ def reviewer_report(
     }
 
 
+def critic_report(
+    family: str = "beam",
+    sha: str = SHA,
+    status: str = "PASS",
+    findings: list | None = None,
+) -> dict:
+    return {
+        "version": 1,
+        "unit": "u1",
+        "role": "critic",
+        "status": status,
+        "sha": sha,
+        "files": [],
+        "findings": findings or [],
+        "usage": {"tokens_in": 400, "tokens_out": 150},
+        "model": f"opencode/{family}-free#high",
+        "tier": 0,
+        "family": family,
+    }
+
+
 class TaskLibTest(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
@@ -135,11 +156,17 @@ class TaskLibTest(unittest.TestCase):
         self.assertEqual(manifest["budget"]["spent_usd"], 0.00045)
 
         result = tasklib.ingest_report("t", reviewer_report("beam"))
-        self.assertEqual(result["state"], "passed")
+        self.assertEqual(result["state"], "critiquing")
         manifest = tasklib.load("t")
         self.assertEqual(manifest["units"]["u1"]["reviewed_sha"], SHA)
         self.assertEqual(len(manifest["calls"]), 2)
-        self.assertEqual(len(manifest["units"]["u1"]["reviewer_verdicts"]), 1)
+        reviewer_verdicts = tasklib.unit_verdicts(manifest["units"]["u1"], "reviewer")
+        self.assertEqual(len(reviewer_verdicts), 1)
+        result = tasklib.ingest_report("t", critic_report("muse"))
+        self.assertEqual(result["state"], "passed")
+        manifest = tasklib.load("t")
+        self.assertEqual(len(manifest["calls"]), 3)
+        self.assertEqual(tasklib.approved_critic_families(manifest["units"]["u1"]), ["muse"])
 
     def test_risk_unit_requires_two_distinct_families(self) -> None:
         manifest = self.make_manifest()
@@ -149,12 +176,14 @@ class TaskLibTest(unittest.TestCase):
         tasklib.ingest_report("t", worker_report())
         self.assertEqual(tasklib.ingest_report("t", reviewer_report("beam"))["state"], "reviewing")
         self.assertEqual(tasklib.ingest_report("t", reviewer_report("beam"))["state"], "reviewing")
-        self.assertEqual(tasklib.ingest_report("t", reviewer_report("glm"))["state"], "passed")
+        self.assertEqual(tasklib.ingest_report("t", reviewer_report("glm"))["state"], "critiquing")
+        self.assertEqual(tasklib.ingest_report("t", critic_report("muse"))["state"], "passed")
         manifest = tasklib.load("t")
         self.assertEqual(
             sorted(tasklib.approved_review_families(manifest["units"]["u1"])),
             ["beam", "glm"],
         )
+        self.assertEqual(tasklib.approved_critic_families(manifest["units"]["u1"]), ["muse"])
 
     def test_explore_report_with_files_goes_to_review_ready(self) -> None:
         manifest = self.make_manifest()
@@ -522,14 +551,15 @@ class TaskLibRateTest(unittest.TestCase):
 
     def test_free_twins_come_from_models_md(self) -> None:
         twins = tasklib.free_twins()
-        self.assertEqual(twins.get("tidepool-alpha-free"), "beam-contributor")
+        self.assertEqual(twins.get("iceman-free"), "iceman-contributor-free")
+        self.assertEqual(twins.get("hy4-flash-free"), "hy4-flash-free")
         self.assertIsNone(twins.get("deepseek-v4.1-flash-free"))
 
     def test_suggest_fallback_names_twin(self) -> None:
-        text = tasklib.suggest_fallback("opencode/tidepool-alpha-free#max", "default")
-        self.assertIn("beam-contributor", text)
+        text = tasklib.suggest_fallback("opencode/hy4-flash-free#high", "default")
+        self.assertIn("hy4-flash-free", text)
         self.assertIn("owner approval", text)
-        tier2 = tasklib.suggest_fallback("opencode-go/glm-5.3-flash#max", "tier2-only")
+        tier2 = tasklib.suggest_fallback("opencode-go/deepseek-v4.1-flash#high", "tier2-only")
         self.assertIn("tier-2", tier2)
         self.assertIn("never", tier2)
 
@@ -575,7 +605,7 @@ class TaskLibModelSelectionTest(unittest.TestCase):
 
     def test_model_ref_uses_provider_by_tier(self) -> None:
         self.assertEqual(tasklib.model_ref("beam-contributor", "low"), "opencode-go/beam-contributor#low")
-        self.assertEqual(tasklib.model_ref("tidepool-alpha-free", "low"), "opencode/tidepool-alpha-free#low")
+        self.assertEqual(tasklib.model_ref("deepseek-v4.1-flash-free", "low"), "opencode/deepseek-v4.1-flash-free#low")
         self.assertEqual(tasklib.model_ref("iceman-contributor-free", "none"), "opencode-go/iceman-contributor-free")
 
     def test_default_reviewer_candidates_exclude_implementer_family(self) -> None:
@@ -605,6 +635,167 @@ class TaskLibModelSelectionTest(unittest.TestCase):
             tasklib.next_variant("opencode-go/iceman-contributor-free"),
             None,
         )
+
+
+class CriticAndSchemaTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.old_root = tasklib.ROOT
+        tasklib.ROOT = self.root
+        self.addCleanup(self._cleanup)
+
+    def _cleanup(self) -> None:
+        tasklib.ROOT = self.old_root
+        self.temp.cleanup()
+
+    def base_manifest(self, critic: str = "required") -> dict:
+        manifest = tasklib.new_manifest(
+            "t", str(self.root), "main", critic=critic, budget_usd=1.0, start_sha=SHA
+        )
+        manifest["units"]["u1"] = tasklib.unit_template(
+            "u1",
+            "do it",
+            ["src/x.py"],
+            model="opencode/deepseek-v4.1-flash-free#max",
+            implementer_family="deepseek",
+            state="review_ready",
+        )
+        tasklib.save("t", manifest)
+        return manifest
+
+    def test_new_manifest_is_v2_with_explicit_critic_policy(self) -> None:
+        manifest = tasklib.new_manifest("t", str(self.root), "main")
+        self.assertEqual(manifest["version"], tasklib.SCHEMA_VERSION)
+        self.assertEqual(manifest["policy"]["critic"], "required")
+        self.assertIn("verdicts", tasklib.unit_template("u1", "x", ["a"]))
+
+    def test_v1_manifest_migrates_reviewer_verdicts(self) -> None:
+        legacy = {
+            "version": 1,
+            "task": "t",
+            "created_at": tasklib.now(),
+            "updated_at": tasklib.now(),
+            "target": {"repo": str(self.root), "ref": "main", "start_sha": SHA},
+            "policy": {"name": "default", "max_tier": 1, "allow_free": True},
+            "budget": {"limit_usd": None, "spent_usd": 0.0},
+            "approvals": [],
+            "contracts": [],
+            "calls": [],
+            "units": {
+                "u1": {
+                    **tasklib.unit_template("u1", "x", ["src/x.py"]),
+                    "worker_sha": SHA,
+                    "reviewed_sha": SHA,
+                    "reviewer_verdicts": [
+                        {
+                            "at": tasklib.now(),
+                            "verdict": "PASS",
+                            "family": "beam",
+                            "sha": SHA,
+                            "model": "opencode/beam-contributor#low",
+                        }
+                    ],
+                }
+            },
+        }
+        tasklib.ensure_dirs("t")
+        tasklib.manifest_path("t").write_text(json.dumps(legacy))
+        loaded = tasklib.load("t")
+        self.assertEqual(loaded["version"], tasklib.SCHEMA_VERSION)
+        self.assertEqual(loaded["policy"]["critic"], "off")
+        self.assertNotIn("reviewer_verdicts", loaded["units"]["u1"])
+        self.assertEqual(tasklib.approved_review_families(loaded["units"]["u1"]), ["beam"])
+
+    def test_critic_required_pass_is_a_gate_condition(self) -> None:
+        manifest = self.base_manifest("required")
+        manifest["units"]["u1"]["state"] = "running"
+        tasklib.save("t", manifest)
+        tasklib.ingest_report("t", worker_report())
+        tasklib.ingest_report("t", reviewer_report("beam"))
+        self.assertEqual(tasklib.ingest_report("t", critic_report("muse"))["state"], "passed")
+        manifest = tasklib.load("t")
+        manifest["units"]["u1"]["state"] = "merged"
+        manifest["units"]["u1"]["merge_sha"] = SHA2
+        tasklib.save("t", manifest)
+        self.assertEqual(tasklib.owner_check(tasklib.load("t"))[0], [])
+
+    def test_critic_fail_blocks_and_critic_family_must_differ(self) -> None:
+        manifest = self.base_manifest("required")
+        manifest["units"]["u1"]["state"] = "running"
+        tasklib.save("t", manifest)
+        tasklib.ingest_report("t", worker_report())
+        tasklib.ingest_report("t", reviewer_report("beam"))
+        result = tasklib.ingest_report(
+            "t",
+            critic_report(
+                "muse",
+                status="FAIL",
+                findings=[{"severity": "major", "message": "wrong design", "file": "src/x.py"}],
+            ),
+        )
+        self.assertEqual(result["state"], "changes_requested")
+        manifest = tasklib.load("t")
+        self.assertEqual(result["state"], "changes_requested")
+        # A same-family critic PASS never counts.
+        manifest["units"]["u1"]["state"] = "critiquing"
+        tasklib.save("t", manifest)
+        result = tasklib.ingest_report("t", critic_report("deepseek"))
+        self.assertEqual(result["state"], "critiquing")
+        self.assertEqual(tasklib.approved_critic_families(tasklib.load("t")["units"]["u1"]), [])
+
+    def test_critic_fail_requires_blocking_finding(self) -> None:
+        manifest = self.base_manifest("required")
+        manifest["units"]["u1"]["state"] = "running"
+        tasklib.save("t", manifest)
+        tasklib.ingest_report("t", worker_report())
+        tasklib.ingest_report("t", reviewer_report("beam"))
+        with self.assertRaises(ValueError):
+            tasklib.ingest_report(
+                "t",
+                critic_report(
+                    "muse",
+                    status="FAIL",
+                    findings=[{"severity": "nit", "message": "taste"}],
+                ),
+            )
+
+    def test_advisory_critic_fail_records_followup_without_blocking(self) -> None:
+        manifest = self.base_manifest("advisory")
+        manifest["units"]["u1"]["state"] = "running"
+        tasklib.save("t", manifest)
+        tasklib.ingest_report("t", worker_report())
+        tasklib.ingest_report("t", reviewer_report("beam"))
+        result = tasklib.ingest_report(
+            "t",
+            critic_report(
+                "muse",
+                status="FAIL",
+                findings=[{"severity": "major", "message": "consider simpler design"}],
+            ),
+        )
+        self.assertEqual(result["state"], "passed")
+        manifest = tasklib.load("t")
+        self.assertTrue(any("consider simpler design" in item for item in manifest["units"]["u1"]["follow_ups"]))
+
+    def test_merged_without_critic_fails_validation(self) -> None:
+        manifest = self.base_manifest("required")
+        unit = manifest["units"]["u1"]
+        unit["state"] = "merged"
+        unit["worker_sha"] = SHA
+        unit["reviewed_sha"] = SHA
+        unit["merge_sha"] = SHA2
+        unit["verdicts"] = [
+            {
+                "role": "reviewer",
+                "verdict": "PASS",
+                "family": "beam",
+                "sha": SHA,
+                "model": "opencode/beam-contributor#low",
+            }
+        ]
+        errors, _ = tasklib.validate_manifest(manifest)
+        self.assertTrue(any("critic PASS" in error for error in errors))
 
 
 if __name__ == "__main__":

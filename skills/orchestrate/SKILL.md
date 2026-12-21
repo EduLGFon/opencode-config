@@ -17,16 +17,21 @@ Load these from this skill's directory
 `references/integration.md` at G3/G4, `references/escalation.md` on failure,
 `references/manifest.md` for task state, `references/reports.md` for the
 structured report contract, `references/pipeline.md` for the deterministic loop,
-and `references/tools.md` for the command map. `references/performance.md` is
+`references/program.md` for ordered quests and stall supervision, and
+`references/tools.md` for the command map. `references/performance.md` is
 design notes, not a runtime reference. Do not load every reference up front; load
 only the file for the phase you are in.
 
-Run the mechanical loop through `pipeline.py` (`run-unit` or `run-task`). The
-pipeline owns the worktree, worker launch, report ingest, review, failure
-forwarding, gates and merge; see `references/pipeline.md`. Start it as a
-background shell and end the turn; the harness wakes you when it exits. Read
-`--summary` output, not `--json`, which is for debugging. Use the manual flow in
-this file for planning, exceptions and anything the pipeline stops on.
+For several ordered quests use the pre-planned program runner
+(`program.py init/add-quest/run/status/next`): it runs quests sequentially under
+a supervisor, writes deterministic handoffs and keeps the orchestrator out of the
+mechanical path. A fresh orchestrator session handles exceptions from
+`program.py next` plus the stop card. For a single task, use
+`pipeline.py run-unit` or `run-task`: it owns the worktree, worker, reviewers,
+blocking critic, failure forwarding, gates and merge; see
+`references/pipeline.md` and `references/program.md`. Start long runs in a
+background shell and end the turn; the harness wakes you when the supervisor
+exits. Read `--summary` output, not `--json`, which is for debugging.
 
 Keep the orchestrator context small: read only the manifest, reports, briefs,
 references and instruction files. Send source reads, diffs, screenshots and log
@@ -43,7 +48,10 @@ The helpers in `scripts/` enforce the gates instead of relying on memory:
 | `preflight.py` | G0 environment, catalog, concurrent-orchestrator and overlap checks |
 | `gate.py` | G2 unit gate, G3 premerge checks, G4 task-done gate |
 | `plan.py`, `brief.py` | Validate units, build waves, estimate cost, render briefs |
-| `pipeline.py` | Drive worker, review, failure forwarding, gates and merge |
+| `pipeline.py` | Drive worker, reviewers, blocking critic, failure forwarding, gates and merge |
+| `program.py` | Ordered pre-planned quests, handoff, supervisor and stop card |
+| `watchdog.py` | Backup reaper for stale leases, process groups and sessions |
+| `supervision.py` | Leases, bounded process groups and session waits |
 | `integrate.py` | One-shot premerge, rebase, range-diff, merge, smoke |
 | `agentapi.py` | Server API client for pipeline sessions |
 | `validate-models.py` | Validate model IDs, variants, agent defaults and catalog drift |
@@ -62,9 +70,9 @@ Investigate (delegate to `explore`) → plan → design contracts → implement
 | --- | --- |
 | G0 Preflight | repo root, shared state inspected, commands copied, model catalog valid, model policy recorded, manifest created, preflight green, non-git decision |
 | G1 Ready | manifest unit with worktree, branch, base SHA, depends-on, owned paths, contracts, resource isolation and acceptance; generated brief |
-| G2 Done | DONE (not BLOCKED or NO-OP), clean tree, HEAD = reviewed SHA, scoped diff, no secrets, build/lint/test pass, reviewer PASS, `gate.py unit` PASS |
+| G2 Done | DONE (not BLOCKED or NO-OP), clean tree, HEAD = reviewed SHA, scoped diff, no secrets, build/lint/test pass, reviewer PASS, critic PASS (required policy), `gate.py unit` PASS |
 | G3 Merged | `gate.py premerge` PASS, serial lock, rebase → range-diff → merge → smoke on a clean target, exact SHA, target green |
-| G4 Task done | every unit merged/blocked/no-op/discarded with a reason, target green, worktrees cleaned |
+| G4 Task done | every unit merged/blocked/no-op/discarded with a reason, target green, worktrees cleaned, critic PASS recorded when required |
 
 ## 1. Preflight
 
@@ -166,9 +174,11 @@ Every task has a model policy, recorded in its header:
 | `tier2-only` | Use the tier-2 pool for every launch; never tier 0, tier 1 or tier 3. |
 
 `tier2-only` is opt-in: set it only when the owner asks to cap the task at tier 2.
-It covers every worker, utility, explore and reviewer in the task. Pick the
-implementer from the pool, pick reviewers from a different pool family, escalate by
-variant and then by family, and return BLOCKED rather than fall back to a free tier.
+It covers every worker, utility, explore, reviewer and critic in the task. Pick
+the implementer from the pool, pick verdict roles from a different pool family
+(critic may share a reviewer family when a risk unit exhausts the three-family
+pool), escalate by variant and then by family, and return BLOCKED rather than fall
+back to a free tier.
 Tier 3 is outside the mode: asking the owner to lift the policy is a policy change,
 not an escalation within it; record the approval and the new policy. The paid caps
 in `references/escalation.md` apply and bind sooner because every call is paid.
@@ -186,10 +196,11 @@ Rules:
   to `utility` on the cheapest adequate tier (under `tier2-only`, a tier-2 model).
   A lone `git commit -m` may be run by the orchestrator; it is not a product edit.
 - Format: `provider/model#variant`; `none` takes no suffix.
-- Put the implementer's model and family in the reviewer brief. Choose a reviewer
-  from a different family: `default` takes a free model first; a tier-2 reviewer
-  family only after the owner has explicitly said to use tier 2; `tier2-only` takes
-  a different tier-2 family. Never rely on the agent default by accident.
+- Put the implementer's model and family in reviewer and critic briefs. Choose
+  each verdict role from a different family: `default` takes a free model first; a
+  tier-2 verdict family only after the owner has explicitly said to use tier 2;
+  `tier2-only` takes a different tier-2 family. Critic prefers a family unused by
+  reviewers. Never rely on the agent default by accident.
 - Quota exhausted: `default` uses the free twin, then returns BLOCKED and asks the
   owner before any paid tier; `tier2-only` uses another tier-2 family. If a model
   is unavailable or disappears from the catalog, refresh `references/models.md`
@@ -224,10 +235,12 @@ Rules:
    free model.
 4. As soon as a worker returns, ingest its JSON report with
    `task.py report --task <slug> --file <report>`. Then launch its `reviewer` with
-   `plan.py brief --role reviewer --out <task>/briefs/<unit>.reviewer.md`. For
-   BLOCKED or NO-OP, inspect the report; neither is mergeable. Reviewers for
-   different units run concurrently. Prefer `pipeline.py run-unit`, which does
-   all of this without the orchestrator in the loop.
+   `plan.py brief --role reviewer --out <task>/briefs/<unit>.reviewer.md`. After
+   all required reviewers PASS, launch `critic` with
+   `plan.py brief --role critic --out <task>/briefs/<unit>.critic.md`. For
+   BLOCKED or NO-OP, inspect the report; neither is mergeable. Reviewers and
+   critics for different units run concurrently. Prefer `pipeline.py run-unit`,
+   which does all of this without the orchestrator in the loop.
 
 ## 5. Verify
 
@@ -247,9 +260,14 @@ Detailed G2 procedure: `references/verification.md`.
    PASS means no blocker or major. A behavior change without a test or explicit
    manual evidence is major. Rerun a failing check once; fail if it repeats.
    Out-of-scope issues are follow-ups.
-5. On FAIL, resume the same worker with findings and failing commands; use
-   `utility` only for mechanical fixes. Re-review the new SHA with a fresh
-   independent reviewer. Never merge a failed attempt.
+5. Critic runs after all required reviewers PASS on the same SHA. It critiques
+   quest intent fit, design/contracts, hidden assumptions, risk, scope and
+   evidence gaps; no style findings. PASS requires zero blocker/major; FAIL
+   requires at least one blocker/major.
+6. On reviewer or critic FAIL, resume the worker with blocking findings and
+   failing commands; use `utility` only for mechanical fixes. Re-review the new
+   SHA with fresh independent reviewer and critic verdicts. Never merge a failed
+   attempt.
 
 ## 6. Escalate
 
@@ -265,12 +283,14 @@ Full matrix, stall bounds, caps and task budget: `references/escalation.md`.
 - Missing or unavailable model: use a twin or the next allowed family, update
   `references/models.md` when the catalog drifted, and never jump to a paid tier
   without a recorded approval.
-- Run `watch.py --task <slug> --quiet` once per turn. Exit 1: probe live state and
-  switch or stagger within policy. Exit 2: interrupt the child, block the unit,
-  stop spending. A rate-limited model cools down for 10 minutes.
-- Before a stall, check `supervise.py status` and `probe --record`; use
-  `supervise.py orphans` for idle-session shells. Interrupt cascade-cancels the
-  target's shells. Keep stalled worktrees and branches; retry in a fresh worktree.
+- The pipeline/supervisor handles stalls deterministically: soft no-progress
+  window plus hard deadline, interrupt + cancel task-owned jobs, bounded retry
+  (max 2 per unit), then block and stop with a stop card. The global
+  `watchdog.py` backup reaps stale leases when an owner dies. Run
+  `watch.py --task <slug> --quiet` once per turn as a secondary ledger check.
+- Rate-limited models cool down for 10 minutes and switch within policy; keep
+  stalled worktrees and branches. Inspect exhausted stops with `supervise.py`
+  and the compact stop card, never by polling.
 
 ## 7. Integrate
 

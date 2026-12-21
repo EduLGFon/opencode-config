@@ -67,23 +67,29 @@ Tier 2 is owner-approved only; use it for hard units after free tiers stall, whe
 free twin does not exist, or when no free reviewer from a different family is
 available - and only after the approval is recorded.
 
-Reviewer selection: put the implementer's model and family in the reviewer brief,
-then prefer a free model from a different family. A tier-2 reviewer (e.g.
-`deepseek-v4.1-flash#high` for high-risk units or hard diffs) only after the
-owner has explicitly said to use tier 2. If the only available reviewer is the
-implementer's family, report BLOCKED instead of running a non-independent review.
-The reviewer agent default is a fallback, not the policy.
+Reviewer and critic selection: put the implementer's model and family in the
+verdict brief, then prefer a free model from a different family. A tier-2
+reviewer or critic (e.g. `deepseek-v4.1-flash#high` for high-risk units or hard
+diffs) only after the owner has explicitly said to use tier 2. If the only
+available verdict model is the implementer's family, report BLOCKED instead of
+running a non-independent review. Critic prefers a family unused by reviewers
+and a higher reasoning variant when the model has one. The agent defaults
+(`reviewer.md`, `critic.md`) are fallbacks, not the policy.
 
 ## Tier 2 only policy
 
 `tier2-only` is a task-wide model policy, opt-in and recorded in the task header.
 The owner enables it; never infer it. In this mode:
 
-- Every launch uses a model from the tier 2 table: worker, utility, explore and
-  reviewer. Never launch a tier 0 or tier 1 free model and never launch tier 3.
+- Every launch uses a model from the tier 2 table: worker, utility, explore,
+  reviewer and critic. Never launch a tier 0 or tier 1 free model and never launch
+  tier 3.
 - Implementer: choose by task family as usual, restricted to the pool.
 - Reviewer: choose a different tier-2 family. The pool has enough families for the
   two-reviewer rule on risk units, so no exception is needed.
+- Critic: choose a different tier-2 family from the implementer, preferring one
+  not used by reviewers. For a risk unit the pool can be exhausted by implementer
+  plus two reviewers; sharing a reviewer family is then allowed.
 - Escalation: raise the variant, then switch to another tier-2 family. A quota
   error or a missing model never falls back to a free tier; if no tier-2 family is
   usable, report BLOCKED.
@@ -206,5 +212,7 @@ pool: effort low uses a low or no variant, medium uses medium/high, high uses
 high/xhigh/max; reviewer policy is unchanged and uses other tier-2 families.
 
 Risk raises review depth; it does not block delegation or auto-merge. The two
-reviewers do not share findings, and a disagreement counts as FAIL. A unit is
-merged after all required reviewers return PASS and checks pass.
+reviewers do not share findings, and a disagreement counts as FAIL. New manifests
+default to `policy.critic: required`: after all required reviewers PASS, a
+blocking critic reviews quest intent fit, design, risk and scope before merge.
+`advisory` records critic blockers as follow-ups; `off` skips the critic.

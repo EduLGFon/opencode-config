@@ -13,6 +13,9 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+import supervision
+import tasklib
+
 
 DEFAULT_TIMEOUT = 30
 
@@ -162,36 +165,68 @@ class AgentApi:
             except subprocess.TimeoutExpired:
                 proc.kill()
 
-    def wait(self, session: str) -> None:
-        """Block until the session is idle using the wait endpoint or bounded status checks."""
-        import time
-
+    def jobs(self) -> list[dict]:
         try:
-            self.call(
-                "post",
-                f"/api/experimental/session/{session}/wait",
-                timeout=15,
-            )
-            return
-        except ApiError as error:
-            # The wait endpoint is experimental. Confirm the session exists, then
-            # fall back to bounded status checks (the event stream can miss idle).
+            jobs = self.call("get", "/api/experimental/job", timeout=10)
+        except ApiError:
+            return []
+        return jobs if isinstance(jobs, list) else []
+
+    def cancel_session_jobs(self, session: str) -> list[str]:
+        cancelled: list[str] = []
+        for job in self.jobs():
+            if job.get("kind") != "shell" or job.get("status") != "running":
+                continue
+            if job.get("sessionID") != session and job.get("childSessionID") != session:
+                continue
+            job_id = job.get("id")
+            if not job_id:
+                continue
+            self.call("post", f"/api/experimental/job/{job_id}/cancel")
+            cancelled.append(str(job_id))
+        return cancelled
+
+    def _session_rate_limit(self, session: str) -> str | None:
+        try:
+            messages = self.messages_all(session, limit=10)
+        except ApiError:
+            return None
+        text = json.dumps(messages)
+        if tasklib.RATE_RE.search(text):
+            return f"rate limit evidence in session {session}: {text[-300:]}"
+        return None
+
+    def wait(
+        self,
+        session: str,
+        *,
+        soft_s: float | None = None,
+        hard_s: float | None = None,
+        on_progress=None,
+    ) -> str:
+        """Wait for idle with soft no-progress and hard wall deadlines.
+
+        Raises supervision.SessionRateLimited or supervision.SessionStalled instead
+        of blocking forever. Progress is derived from server session/message/job
+        activity, not only elapsed time.
+        """
+        def active_fn():
             try:
-                self.session(session)
+                return self.call("get", "/api/session/active", timeout=10)
             except ApiError:
-                raise error
-            deadline = time.monotonic() + 3600
-            while time.monotonic() < deadline:
-                active = self.call("get", "/api/session/active")
-                if not isinstance(active, dict) or session not in active:
-                    return
-                info = self.session(session)
-                if info.get("outcome") in ("succeeded", "failed", "cancelled"):
-                    return
-                time.sleep(3)
-            raise ApiError(
-                f"wait failed ({error}); session still active after timeout"
-            )
+                return None
+
+        return supervision.wait_for_session(
+            session=session,
+            active_fn=active_fn,
+            info_fn=lambda: self.session(session),
+            messages_fn=lambda: self.messages_all(session, limit=10),
+            jobs_fn=self.jobs,
+            rate_limit_probe=lambda: self._session_rate_limit(session),
+            soft_s=soft_s,
+            hard_s=hard_s,
+            on_progress=on_progress,
+        )
 
     def session(self, session: str) -> dict:
         info = self.call("get", f"/api/session/{session}")

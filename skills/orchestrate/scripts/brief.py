@@ -27,16 +27,19 @@ STATUS_TEXT = {
     "utility": "DONE, BLOCKED or NO-OP",
     "explore": "DONE, BLOCKED or NO-OP",
     "reviewer": "PASS, FAIL, or BLOCKED (only when you cannot review independently)",
+    "critic": "PASS, FAIL, or BLOCKED (only when you cannot critique independently)",
 }
 STATUS_SCHEMA = {
     "worker": "DONE | BLOCKED | NO-OP",
     "utility": "DONE | BLOCKED | NO-OP",
     "explore": "DONE | BLOCKED | NO-OP",
     "reviewer": "PASS | FAIL | BLOCKED",
+    "critic": "PASS | FAIL | BLOCKED",
 }
 SHA_TEXT = {
     "worker": "HEAD SHA or null",
     "reviewer": "reviewed SHA or null",
+    "critic": "reviewed SHA or null",
     "utility": "HEAD SHA or null (null when you changed nothing)",
     "explore": "null (read-only)",
 }
@@ -45,6 +48,7 @@ SHA_TEXT = {
 REQUIRED_FIELDS = {
     "worker": ("objective", "owned_paths", "worktree", "branch"),
     "reviewer": ("objective", "owned_paths", "worktree", "worker_sha"),
+    "critic": ("objective", "owned_paths", "worktree", "worker_sha"),
     "explore": ("objective",),
     "utility": ("objective", "owned_paths"),
 }
@@ -94,8 +98,8 @@ def resolve(
             missing.append(field)
     unit_model = model or unit.get("model")
     unit_family = implementer_family or unit.get("implementer_family")
-    if role == "reviewer":
-        # The reviewer must know the implementer to prove independence.
+    if role in ("reviewer", "critic"):
+        # Verdict roles must know the implementer to prove independence.
         if not unit_model:
             missing.append("model")
         if not unit_family:
@@ -105,7 +109,7 @@ def resolve(
             f"unit {uid!r} is missing fields required for a {role} brief: "
             + ", ".join(missing)
         )
-        if role == "reviewer" and ("model" in missing or "implementer_family" in missing):
+        if role in ("reviewer", "critic") and ("model" in missing or "implementer_family" in missing):
             message += " (pass --model / --implementer-family)"
         raise ValueError(message)
 
@@ -121,6 +125,12 @@ def resolve(
     else:
         base = f"{base_ref} (base SHA not recorded; branch from the ref)" if base_ref else "unknown"
     effort = unit.get("effort") or "medium"
+    quest = manifest.get("quest") if isinstance(manifest.get("quest"), dict) else {}
+    reviewer_report = ""
+    for relative in reversed(unit.get("reports") or []):
+        if "-reviewer-" in str(relative):
+            reviewer_report = str(tasklib.task_dir(task) / str(relative))
+            break
     return {
         "task": manifest.get("task"),
         "unit": uid,
@@ -147,6 +157,10 @@ def resolve(
         "tier": tasklib.model_tier(unit_model),
         "worker_sha": unit.get("worker_sha"),
         "session": unit.get("session"),
+        "quest_id": quest.get("id") or "",
+        "quest_spec": quest.get("spec") or "",
+        "quest_objective": quest.get("objective") or "",
+        "reviewer_report": reviewer_report,
     }
 
 
@@ -205,13 +219,17 @@ def report_contract(ctx: dict) -> str:
         "- DONE requires every command to exit 0 and every acceptance item to pass.",
         "- PASS requires no blocker and no major finding; BLOCKED is never counted as a PASS.",
     ]
-    if ctx["role"] == "reviewer":
+    if ctx["role"] in ("reviewer", "critic"):
         lines.extend(
             (
                 "- findings is required, ordered by severity with file:line; family is required (your model family).",
                 "- State the reviewed SHA you verified; a report for another SHA is void.",
             )
         )
+        if ctx["role"] == "critic":
+            lines.append(
+                "- FAIL requires at least one blocker or major finding; commands and acceptance are optional for a critic."
+            )
     elif ctx["role"] == "worker":
         lines.append(
             "- Report the HEAD SHA and a clean `git status --porcelain`; BLOCKED means no partial commit."
@@ -427,6 +445,92 @@ def render_reviewer(ctx: dict) -> str:
     return finish(lines)
 
 
+def render_critic(ctx: dict) -> str:
+    quest_lines = []
+    if ctx.get("quest_objective"):
+        quest_lines.append(f"Quest objective: {ctx['quest_objective']}")
+    if ctx.get("quest_id"):
+        quest_lines.append(f"Quest id: {ctx['quest_id']}")
+    quest_lines.append(f"Quest spec: {ctx.get('quest_spec') or '(not recorded)'}")
+    if ctx.get("reviewer_report"):
+        quest_lines.append(f"Reviewer PASS report: {ctx['reviewer_report']}")
+    else:
+        quest_lines.append("Reviewer PASS report: (not recorded; assume correctness passed)")
+    lines = [
+        f"# Critic brief: {ctx['task']} / {ctx['unit']}",
+        "",
+        "Critique this implementation read-only. Do not edit files.",
+        "The reviewer already checked correctness, tests and acceptance. Your job is",
+        "to decide whether this is the right implementation for the quest before merge.",
+        "",
+        f"Unit objective: {ctx['objective']}",
+        *quest_lines,
+        f"Worktree: {ctx['worktree']}",
+        f"Base SHA: {ctx['base']}",
+        f"Reviewed SHA: {ctx['worker_sha']}",
+        f"Branch: {ctx['branch'] or '(branch not recorded)'}",
+        f"Worker session: {ctx['session'] or '(not recorded)'}",
+        f"Implementer model: {ctx['model']}",
+        f"Implementer family: {ctx['family']}",
+        f"Model policy: {ctx['policy']}",
+        f"Depends on: {', '.join(ctx['depends_on']) or 'none'}",
+        f"Contracts: {'; '.join(ctx['contracts']) or 'none'}",
+        f"Resource isolation: {ctx['resource_isolation'] or 'none'}",
+        f"Context packet: {ctx['context'] or '(none provided; use the diff only)'}",
+        "Owned paths:",
+    ]
+    lines.extend(f"- {path}" for path in ctx["owned_paths"])
+    lines.extend(
+        (
+            "",
+            pwd_assertion(ctx["worktree"]),
+            "",
+            "Do:",
+            "- Confirm `git rev-parse HEAD` equals the reviewed SHA before starting.",
+            "- Confirm your model family differs from the implementer's. If it does not, return",
+            "  BLOCKED; do not run a non-independent critique.",
+            "- Read the quest spec and context packet when present; inspect the diff",
+            f"  {ctx['base']}..{ctx['worker_sha']} and the changed files. Do not trust the implementer's report.",
+            "- Critique only these dimensions: quest intent fit, design and integration with existing",
+            "  patterns/contracts, hidden assumptions and edge cases, security/privacy/UX risk,",
+            "  scope discipline and unnecessary complexity, and evidence gaps left by the reviewer.",
+            "- You may run targeted commands to verify a specific concern, but do not rerun the full",
+            "  test suite by default; the reviewer owns command evidence.",
+            "- Report only defects that survive falsification. State the concrete failure or cost:",
+            "  input or sequence, what breaks, and the consequence. Cite file:line.",
+            "- No style, naming, formatting or 'I would have written it differently' findings.",
+            "  Anything a linter or formatter catches is not a finding.",
+            "- Do not request new features or scope outside the quest; record those as follow-ups.",
+            "- Pre-existing issues outside the diff are follow-ups, not failures.",
+            "- Classify each finding: blocker (breaks quest intent, security, data loss, wrong design",
+            "  with immediate production cost), major (design flaw or missing requirement that will",
+            "  cause rework), minor or nit (advisory). Optional category: objective, design, scope,",
+            "  risk, evidence, maintainability.",
+            "- PASS requires zero blockers and zero majors. FAIL requires at least one blocker or major.",
+            "",
+            "Acceptance:",
+        )
+    )
+    if ctx["acceptance"]:
+        lines.extend(f"- {item}" for item in ctx["acceptance"])
+    else:
+        lines.append("- (none recorded; verify the quest objective directly from the spec and diff)")
+    lines.extend(("", "Forbidden:"))
+    lines.extend(f"- {item}" for item in FORBIDDEN_READONLY)
+    lines.extend(
+        (
+            "",
+            "Report:",
+            f"Line 1: {STATUS_TEXT[ctx['role']]}.",
+            "Then: the reviewed SHA, findings by severity with file:line and concrete failure scenario,",
+            "advisory follow-ups, and why PASS is justified when there are no blocking findings.",
+            "",
+            report_contract(ctx),
+        )
+    )
+    return finish(lines)
+
+
 def render_explore(ctx: dict) -> str:
     lines = [
         f"# Explore brief: {ctx['task']} / {ctx['unit']}",
@@ -527,6 +631,7 @@ def render_utility(ctx: dict) -> str:
 RENDERERS = {
     "worker": render_worker,
     "reviewer": render_reviewer,
+    "critic": render_critic,
     "explore": render_explore,
     "utility": render_utility,
 }

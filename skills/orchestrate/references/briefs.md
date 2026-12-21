@@ -179,6 +179,36 @@ findings. Both must return PASS; any disagreement is FAIL. Ingest each report wi
 `task.py report`; `gate.py unit` counts only independent PASS verdicts for the
 current SHA.
 
+## Critic brief
+
+`plan.py brief --role critic` renders the critic brief from the manifest, including
+the quest spec path/objective, unit acceptance and the latest reviewer report
+path. The critic runs after all required reviewers PASS for the same SHA and is
+read-only like the reviewer.
+
+```text
+Critique this implementation read-only. Do not edit files.
+The reviewer already checked correctness, tests and acceptance.
+Decide whether this is the right implementation for the quest before merge.
+
+Quest spec: <path>
+Reviewed SHA: <sha>
+Implementer family: <family>
+
+Inspect the diff and changed files. Critique quest intent fit, design/contracts,
+hidden assumptions/edge cases, security/privacy/UX risk, scope discipline and
+evidence gaps. No style, naming or formatting findings. No new features; record
+those as follow-ups. PASS requires zero blockers and zero majors. FAIL requires
+at least one blocker or major with file:line and concrete consequence.
+Commands and acceptance are optional; run targeted checks only to verify a
+specific concern. Last: the structured JSON critic report from
+`references/reports.md`.
+```
+
+Critic PASS counts only for the current reviewed SHA and a family different from
+the implementer's. `required` policy blocks merge on critic FAIL; `advisory`
+records blockers/majors as follow-ups; `off` skips the critic.
+
 ## Explore brief
 
 ```text

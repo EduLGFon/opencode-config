@@ -61,6 +61,17 @@ def validate_spec(spec: dict) -> dict:
     policy = spec.get("policy", "default")
     if policy not in tasklib.POLICIES:
         errors.append(f"policy must be one of {sorted(tasklib.POLICIES)}: {policy!r}")
+    critic = spec.get("critic", "required")
+    if critic not in tasklib.CRITIC_MODES:
+        errors.append(f"critic must be one of {sorted(tasklib.CRITIC_MODES)}: {critic!r}")
+    quest = spec.get("quest")
+    if quest is not None:
+        if not isinstance(quest, dict):
+            errors.append("quest must be an object")
+        else:
+            for key in ("id", "program", "spec", "objective"):
+                if key in quest and not isinstance(quest[key], str):
+                    errors.append(f"quest.{key} must be a string")
 
     target = spec.get("target")
     if not isinstance(target, dict):
@@ -186,7 +197,14 @@ def validate_spec(spec: dict) -> dict:
 
     if errors:
         raise ValueError("plan invalid:\n- " + "\n- ".join(errors))
-    return {"units": units, "policy": policy, "target": target, "budget_usd": budget}
+    return {
+        "units": units,
+        "policy": policy,
+        "critic": critic,
+        "quest": quest if isinstance(quest, dict) else None,
+        "target": target,
+        "budget_usd": budget,
+    }
 
 
 # ------------------------------------------------------------------------ waves
@@ -306,6 +324,7 @@ def build_plan(spec: dict, max_concurrency: int) -> dict:
     return {
         "task": spec.get("task"),
         "policy": policy,
+        "critic": checked.get("critic", "required"),
         "waves": wave_units,
         "order": [uid for wave in waves for uid in wave],
         "warnings": warnings,
@@ -325,6 +344,8 @@ def write_manifest(spec: dict, plan_data: dict) -> Path:
         policy=plan_data["policy"],
         budget_usd=spec.get("budget_usd"),
         start_sha=target.get("start_sha"),
+        critic=plan_data.get("critic", spec.get("critic", "required")),
+        quest=spec.get("quest"),
     )
     for unit in (entry for wave in plan_data["waves"] for entry in wave):
         fields: dict = {
