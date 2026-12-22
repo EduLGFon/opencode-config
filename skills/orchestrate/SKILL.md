@@ -28,7 +28,7 @@ a supervisor, writes deterministic handoffs and keeps the orchestrator out of th
 mechanical path. A fresh orchestrator session handles exceptions from
 `program.py next` plus the stop card. For a single task, use
 `pipeline.py run-unit` or `run-task`: it owns the worktree, worker, reviewers,
-blocking critic, failure forwarding, gates and merge; see
+critic (advisory by default), failure forwarding, gates and merge; see
 `references/pipeline.md` and `references/program.md`. Start long runs in a
 background shell and end the turn; the harness wakes you when the supervisor
 exits. Read `--summary` output, not `--json`, which is for debugging.
@@ -48,7 +48,7 @@ The helpers in `scripts/` enforce the gates instead of relying on memory:
 | `preflight.py` | G0 environment, catalog, concurrent-orchestrator and overlap checks |
 | `gate.py` | G2 unit gate, G3 premerge checks, G4 task-done gate |
 | `plan.py`, `brief.py` | Validate units, build waves, estimate cost, render briefs |
-| `pipeline.py` | Drive worker, reviewers, blocking critic, failure forwarding, gates and merge |
+| `pipeline.py` | Drive worker, reviewers, critic, failure forwarding, gates and merge |
 | `program.py` | Ordered pre-planned quests, handoff, supervisor and stop card |
 | `watchdog.py` | Backup reaper for stale leases, process groups and sessions |
 | `supervision.py` | Leases, bounded process groups and session waits |
@@ -70,7 +70,7 @@ Investigate (delegate to `explore`) → plan → design contracts → implement
 | --- | --- |
 | G0 Preflight | repo root, shared state inspected, commands copied, model catalog valid, model policy recorded, manifest created, preflight green, non-git decision |
 | G1 Ready | manifest unit with worktree, branch, base SHA, depends-on, owned paths, contracts, resource isolation and acceptance; generated brief |
-| G2 Done | DONE (not BLOCKED or NO-OP), clean tree, HEAD = reviewed SHA, scoped diff, no secrets, build/lint/test pass, reviewer PASS, critic PASS (required policy), `gate.py unit` PASS |
+| G2 Done | DONE (not BLOCKED or NO-OP), clean tree, HEAD = reviewed SHA, scoped diff, no secrets, build/lint/test pass, reviewer PASS, critic PASS when `policy.critic` is `required`, `gate.py unit` PASS |
 | G3 Merged | `gate.py premerge` PASS, serial lock, rebase → range-diff → merge → smoke on a clean target, exact SHA, target green |
 | G4 Task done | every unit merged/blocked/no-op/discarded with a reason, target green, worktrees cleaned, critic PASS recorded when required |
 
@@ -236,7 +236,8 @@ Rules:
 4. As soon as a worker returns, ingest its JSON report with
    `task.py report --task <slug> --file <report>`. Then launch its `reviewer` with
    `plan.py brief --role reviewer --out <task>/briefs/<unit>.reviewer.md`. After
-   all required reviewers PASS, launch `critic` with
+   all required reviewers PASS, launch `critic` when policy is `advisory` (the
+   default) or `required`, with
    `plan.py brief --role critic --out <task>/briefs/<unit>.critic.md`. For
    BLOCKED or NO-OP, inspect the report; neither is mergeable. Reviewers and
    critics for different units run concurrently. Prefer `pipeline.py run-unit`,
@@ -263,11 +264,12 @@ Detailed G2 procedure: `references/verification.md`.
 5. Critic runs after all required reviewers PASS on the same SHA. It critiques
    quest intent fit, design/contracts, hidden assumptions, risk, scope and
    evidence gaps; no style findings. PASS requires zero blocker/major; FAIL
-   requires at least one blocker/major.
-6. On reviewer or critic FAIL, resume the worker with blocking findings and
-   failing commands; use `utility` only for mechanical fixes. Re-review the new
-   SHA with fresh independent reviewer and critic verdicts. Never merge a failed
-   attempt.
+   requires at least one blocker/major. Default policy is `advisory`: FAIL records
+   blockers/majors as follow-ups and merge continues; `required` blocks merge.
+6. On reviewer FAIL, or critic FAIL under `required`, resume the worker with
+   blocking findings and failing commands; use `utility` only for mechanical
+   fixes. Re-review the new SHA with fresh independent reviewer and critic
+   verdicts. Never merge a failed attempt.
 
 ## 6. Escalate
 

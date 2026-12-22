@@ -87,7 +87,7 @@ def validate_manifest(manifest: dict) -> tuple[list[str], list[str]]:
     policy = policy_obj.get("name")
     if policy not in POLICIES:
         errors.append(f"policy.name must be one of {sorted(POLICIES)}")
-    critic = policy_obj.get("critic", "off" if manifest.get("version") == 1 else "required")
+    critic = policy_obj.get("critic", "off" if manifest.get("version") == 1 else "advisory")
     if critic not in CRITIC_MODES:
         errors.append(f"policy.critic must be one of {sorted(CRITIC_MODES)}")
     quest = manifest.get("quest")

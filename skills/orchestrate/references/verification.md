@@ -9,10 +9,11 @@ the rest of this file is the contract it enforces. A green manual review without
 green `gate.py unit` is not G2.
 
 `pipeline.py run-unit` performs this procedure automatically: launch the worker,
-extract and ingest its report, launch independent reviewers, run the blocking
-critic after all required reviewers PASS, forward blockers and majors to the same
-worker session, re-review and re-critique, then run the gate. The manual procedure
-below is the contract it follows and the fallback when the pipeline stops.
+extract and ingest its report, launch independent reviewers, run the critic after
+all required reviewers PASS, forward blockers and majors to the same worker
+session under `required` policy, re-review and re-critique, then run the gate. The
+manual procedure below is the contract it follows and the fallback when the
+pipeline stops.
 
 ## 1. Worker completion
 
@@ -160,16 +161,17 @@ independent reviewer sees it.
 
 ## 10. Critic after reviewers
 
-After all required reviewers PASS for the reviewed SHA (new manifests default
-`policy.critic: required`), launch `critic` with `references/briefs.md` and a
-family different from the implementer's (prefer a family not used by reviewers).
-The critic checks quest intent fit, design/contracts, hidden assumptions, risk,
-scope discipline and evidence gaps. It does not repeat reviewer test work by
-default and reports no style findings. PASS requires zero blocker/major; FAIL
-requires at least one blocker/major and triggers worker fix -> reviewer re-PASS ->
-critic re-run. Under `advisory`, critic blockers become follow-ups; `off` skips
-the critic. `gate.py unit` fails closed without critic PASS on the reviewed SHA
-when required.
+After all required reviewers PASS for the reviewed SHA, launch `critic` when
+policy is `advisory` (the default for new manifests) or `required`, with
+`references/briefs.md` and a family different from the implementer's (prefer a
+family not used by reviewers). The critic checks quest intent fit,
+design/contracts, hidden assumptions, risk, scope discipline and evidence gaps.
+It does not repeat reviewer test work by default and reports no style findings.
+PASS requires zero blocker/major; FAIL requires at least one blocker/major. Under
+`required`, FAIL triggers worker fix -> reviewer re-PASS -> critic re-run and
+`gate.py unit` fails closed without critic PASS on the reviewed SHA. Under
+`advisory`, blockers/majors become follow-ups and merge continues; `off` skips the
+critic.
 
 ## G2 checklist
 

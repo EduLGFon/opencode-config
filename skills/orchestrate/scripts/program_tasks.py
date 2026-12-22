@@ -29,7 +29,7 @@ def _quest_plan_spec(program: dict, quest: dict, start_sha: str | None, task_slu
         target["start_sha"] = start_sha
     spec["target"] = target
     spec["policy"] = program["policy"]["name"]
-    spec["critic"] = program["policy"].get("critic", "required")
+    spec["critic"] = program["policy"].get("critic", "advisory")
     spec["quest"] = {
         "id": str(quest.get("id") or ""),
         "program": program["program"],

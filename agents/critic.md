@@ -1,5 +1,5 @@
 ---
-description: Critiques a reviewed worktree read-only against the quest intent and design quality, after reviewers PASS, and returns a blocking PASS or FAIL verdict with findings.
+description: Critiques a reviewed worktree read-only against the quest intent and design quality, after reviewers PASS, and returns a PASS or FAIL verdict with findings (blocking when policy requires it).
 mode: subagent
 model: opencode/muse-ember-1.1-free#high
 steps: 80
@@ -117,4 +117,6 @@ Findings discipline:
 - PASS requires zero blockers and zero majors. FAIL requires at least one blocker
   or major finding; a FAIL without one is invalid. Minor and nit findings are
   advisory and never block.
+- Policy `required` blocks merge on FAIL; `advisory` records blockers/majors as
+  follow-ups and does not block.
 - Do not fix findings yourself; report them so the worker can apply the fix.

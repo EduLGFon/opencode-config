@@ -206,8 +206,9 @@ specific concern. Last: the structured JSON critic report from
 ```
 
 Critic PASS counts only for the current reviewed SHA and a family different from
-the implementer's. `required` policy blocks merge on critic FAIL; `advisory`
-records blockers/majors as follow-ups; `off` skips the critic.
+the implementer's. New manifests default to `advisory`, which records
+blockers/majors as follow-ups; `required` blocks merge on critic FAIL; `off`
+skips the critic.
 
 ## Explore brief
 

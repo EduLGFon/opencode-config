@@ -93,7 +93,8 @@ planning. Run `session.py context` during planning and exception turns; at the
 handoff threshold write the handoff/context packet and start a fresh session.
 
 Prefer the deterministic pipeline for the mechanical loop: `pipeline.py run-unit`
-or `pipeline.py run-task` launches the worker, reviewers and blocking critic,
+or `pipeline.py run-task` launches the worker, reviewers and critic (advisory
+by default; `required` blocks),
 forwards failures, runs the gates and merges on PASS. For several ordered quests,
 use the pre-planned program runner (`program.py init/add-quest/run/status/next`)
 and handle stopped quests from a fresh session using `program.py next` plus the

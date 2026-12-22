@@ -62,7 +62,7 @@ errors; launching without recording blinds the next turn.
 | two or more active units share one model | stagger launches or move units to free twins; `watch.py` warns at 2 and `plan.py plan` warns per wave. Never run more than two active units on the same free model. |
 | model unavailable or not found | refresh `references/models.md` from the `models` tool, use the free twin or next free tier, and update the reference. Never retry the dead ID and never move to a paid tier without a recorded owner approval. Under `tier2-only`, switch to another tier-2 family. |
 | worker returns BLOCKED | read the reason. Bad brief or missing context: resume the same session with the missing facts. Environment or access problem: fix the environment or reassign, do not bump the model. A BLOCKED unit is never merged. |
-| critic FAIL with blocker/major | forward only blockers/majors to the worker, commit a new SHA, re-run reviewers then critic; advisory mode records follow-ups instead of blocking. |
+| critic FAIL with blocker/major | under `required`, forward only blockers/majors to the worker, commit a new SHA, re-run reviewers then critic; `advisory` (default) records follow-ups instead of blocking. |
 | critic BLOCKED | independence or missing quest context failure: retry another family or fix the spec/context; never count as PASS. |
 | worker returns NO-OP | confirm the objective is already satisfied, report it and discard the worktree. Never merge an empty commit. |
 | shallow output, missed files, ignored constraints | resume same session, same model, one variant up |

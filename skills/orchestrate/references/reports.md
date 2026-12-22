@@ -99,7 +99,7 @@ call with model/tier/tokens/cost, and advances the unit:
 - explore DONE -> `review_ready` when it wrote files, otherwise `noop`; BLOCKED -> `blocked`
 - reviewer PASS -> `reviewing` until required independent families pass; then
   `reviewed_sha` is pinned and state becomes `critiquing` when critic policy is
-  required, else `passed`
+  `required` or `advisory`, else `passed`
 - reviewer FAIL -> `changes_requested`
 - reviewer BLOCKED -> state unchanged, note appended
 - critic PASS (independent, current SHA) -> `passed` when reviewers are complete

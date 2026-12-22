@@ -61,7 +61,7 @@ def validate_spec(spec: dict) -> dict:
     policy = spec.get("policy", "default")
     if policy not in tasklib.POLICIES:
         errors.append(f"policy must be one of {sorted(tasklib.POLICIES)}: {policy!r}")
-    critic = spec.get("critic", "required")
+    critic = spec.get("critic", "advisory")
     if critic not in tasklib.CRITIC_MODES:
         errors.append(f"critic must be one of {sorted(tasklib.CRITIC_MODES)}: {critic!r}")
     quest = spec.get("quest")
@@ -324,7 +324,7 @@ def build_plan(spec: dict, max_concurrency: int) -> dict:
     return {
         "task": spec.get("task"),
         "policy": policy,
-        "critic": checked.get("critic", "required"),
+        "critic": checked.get("critic", "advisory"),
         "waves": wave_units,
         "order": [uid for wave in waves for uid in wave],
         "warnings": warnings,
@@ -344,7 +344,7 @@ def write_manifest(spec: dict, plan_data: dict) -> Path:
         policy=plan_data["policy"],
         budget_usd=spec.get("budget_usd"),
         start_sha=target.get("start_sha"),
-        critic=plan_data.get("critic", spec.get("critic", "required")),
+        critic=plan_data.get("critic", spec.get("critic", "advisory")),
         quest=spec.get("quest"),
     )
     for unit in (entry for wave in plan_data["waves"] for entry in wave):

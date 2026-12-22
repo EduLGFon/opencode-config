@@ -18,6 +18,7 @@ from task_verdicts import (
     approved_review_families,
     critic_mode,
     required_reviews,
+    unit_verdicts,
 )
 
 def usage_summary(manifest: dict) -> dict:
@@ -122,6 +123,17 @@ def format_usage(data: dict) -> str:
     return "\n".join(lines)
 
 
+def _critic_cell(mode: str, unit: dict) -> str:
+    if mode == "required":
+        return f"{len(approved_critic_families(unit))}/1"
+    if mode == "advisory":
+        verdicts = unit_verdicts(unit, "critic")
+        if not verdicts:
+            return "adv:-"
+        return f"adv:{verdicts[-1].get('verdict', '?')}"
+    return "off"
+
+
 def status(manifest: dict, at: datetime | None = None, rate_window_min: int = 30) -> dict:
     at = at or datetime.now(timezone.utc)
     rows = []
@@ -148,11 +160,7 @@ def status(manifest: dict, at: datetime | None = None, rate_window_min: int = 30
             "overdue": overdue,
             "stalled": stalled,
             "reviews": f"{len(approved_review_families(unit))}/{required_reviews(unit)}",
-            "critic": (
-                f"{len(approved_critic_families(unit))}/1"
-                if critic_mode_name == "required"
-                else critic_mode_name
-            ),
+            "critic": _critic_cell(critic_mode_name, unit),
             "note": unit.get("note", ""),
         }
         rows.append(row)
@@ -189,6 +197,7 @@ def status(manifest: dict, at: datetime | None = None, rate_window_min: int = 30
     return {
         "task": manifest.get("task"),
         "policy": manifest.get("policy", {}).get("name"),
+        "critic": manifest.get("policy", {}).get("critic", "off"),
         "target": manifest.get("target"),
         "units": rows,
         "rate_limits": list(rates.values()),
@@ -202,7 +211,8 @@ def status(manifest: dict, at: datetime | None = None, rate_window_min: int = 30
 
 def format_status(data: dict) -> str:
     lines = [
-        f"Task: {data['task']}  policy: {data['policy']}  target: "
+        f"Task: {data['task']}  policy: {data['policy']}  "
+        f"critic: {data.get('critic', 'off')}  target: "
         f"{data['target'].get('repo')}@{data['target'].get('ref')}",
     ]
     budget = data["budget"]
@@ -216,13 +226,13 @@ def format_status(data: dict) -> str:
     lines.append("")
     lines.append(
         f"{'UNIT':<12} {'STATE':<16} {'EFFORT':<8} {'ELAPSED':<9} "
-        f"{'REVIEWS':<8} {'CRITIC':<8} NOTE"
+        f"{'REVIEWS':<8} {'CRITIC':<12} NOTE"
     )
     for row in data["units"]:
         elapsed = "-" if row["elapsed_min"] is None else f"{row['elapsed_min']:.0f}m"
         lines.append(
             f"{row['id']:<12} {row['state']:<16} {row['effort']:<8} {elapsed:<9} "
-            f"{row['reviews']:<8} {str(row.get('critic', 'off')):<8} {row['note'][:40]}"
+            f"{row['reviews']:<8} {str(row.get('critic', 'off')):<12} {row['note'][:40]}"
         )
     lines.append("")
     if data["attention"]:

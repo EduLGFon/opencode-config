@@ -27,7 +27,7 @@ manifest into the product repository.
 
 v1 manifests are migrated on load: `reviewer_verdicts` becomes role-tagged
 `verdicts`, and a missing `policy.critic` maps to `off` so old tasks are not
-retroactively blocked. New manifests are v2 with `critic: required` by default.
+retroactively blocked. New manifests are v2 with `critic: advisory` by default.
 
 ```json
 {
@@ -36,7 +36,7 @@ retroactively blocked. New manifests are v2 with `critic: required` by default.
   "created_at": "2026-11-17T17:00:00Z",
   "updated_at": "2026-11-17T17:20:00Z",
   "target": {"repo": "/work/app", "ref": "main", "start_sha": "abc1234"},
-  "policy": {"name": "default", "max_tier": 1, "allow_free": true, "critic": "required"},
+  "policy": {"name": "default", "max_tier": 1, "allow_free": true, "critic": "advisory"},
   "quest": {"id": "q1", "program": "release", "spec": "/path/q1.md", "objective": "..."},
   "budget": {"limit_usd": 5.0, "spent_usd": 0.42},
   "approvals": [{"at": "...", "scope": "tier 3 reviewer", "note": "owner approved"}],
@@ -102,7 +102,7 @@ retroactively blocked. New manifests are v2 with `critic: required` by default.
 | Field | Meaning |
 | --- | --- |
 | `target` | Product repo, integration ref and the start SHA. Worktrees must branch from it. |
-| `policy` | `default` (tiers 0-1, `max_tier` 1) or `tier2-only` (`max_tier` 2); `critic` is `required`, `advisory` or `off`; `max_tier` and `allow_free` are derived and validated. Tier 2/3 under `default` need a recorded owner approval. |
+| `policy` | `default` (tiers 0-1, `max_tier` 1) or `tier2-only` (`max_tier` 2); `critic` is `required`, `advisory` (default) or `off`; `max_tier` and `allow_free` are derived and validated. Tier 2/3 under `default` need a recorded owner approval. |
 | `quest` | Optional program/quest metadata (id, program, spec path, objective) used by critic briefs and handoffs. |
 | `budget` | Optional USD ceiling. `spent_usd` is computed from recorded calls and model prices. |
 | `approvals` | Owner decisions with scope: tier 2/3, policy lift, force removal, non-git work. |
@@ -111,7 +111,7 @@ retroactively blocked. New manifests are v2 with `critic: required` by default.
 | `rebased_sha`, `revert_sha` | Pipeline integration trace: the rebased tip merged, and the revert commit when a post-merge smoke failed. |
 | `target.final_sha` | The target tip after the last merge or revert. |
 | `calls` | Every model invocation or resume, free or paid, with outcome and tokens. Outcomes include `DONE`, `BLOCKED`, `NO-OP`, `PASS`, `FAIL`, `error`, `interrupted`, `flaky`, `stalled`. Every rate-limit error must be recorded (via `report`, `task.py call --error` or `task.py rate-limit`) or cooldowns go blind. |
-| `verdicts` | Role-tagged entries for reviewer and critic. PASS counts only for the current worker SHA and a family different from the implementer's; reviewers need distinct families. The critic PASS is required before `passed` when `policy.critic` is `required`. |
+| `verdicts` | Role-tagged entries for reviewer and critic. PASS counts only for the current worker SHA and a family different from the implementer's; reviewers need distinct families. The critic PASS is required before `passed` when `policy.critic` is `required`; under `advisory`, critic blockers/majors are recorded in `follow_ups`. |
 | `reports` | Relative paths of structured reports; the latest per role is authoritative. |
 
 ## Unit states
@@ -127,8 +127,8 @@ planned -> ready -> running -> review_ready -> reviewing -> critiquing -> passed
 ```
 
 - `blocked` and `noop` are valid outcomes but never mergeable.
-- `critiquing` means all required reviewers PASSed and the critic verdict is pending.
-- `passed` means G2 evidence, including a required critic PASS, is present but the merge has not happened.
+- `critiquing` means all required reviewers PASSed and the critic verdict is pending when `policy.critic` is `required` or `advisory`.
+- `passed` means G2 evidence, including a required critic PASS when `policy.critic` is `required`, is present but the merge has not happened.
 - `merged` requires `reviewed_sha` and `merge_sha`.
 - G4 is green only when every unit is `merged`, `blocked`, `noop` or `discarded`.
 

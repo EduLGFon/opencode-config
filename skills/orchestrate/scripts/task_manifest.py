@@ -48,7 +48,7 @@ def new_manifest(
     policy: str = "default",
     budget_usd: float | None = None,
     start_sha: str | None = None,
-    critic: str = "required",
+    critic: str = "advisory",
     quest: dict | None = None,
 ) -> dict:
     if not SLUG_RE.match(task):

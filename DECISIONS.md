@@ -7,6 +7,7 @@ Reason: Keep orchestrator context bounded across unbounded quest sequences and k
 Consequences: Quest plans are precomputed and can go stale; the runner stops on conflicts instead of replanning. State lives under `/tmp/opencode/orchestrate/programs/<program>/`.
 
 ## D02 Blocking critic after reviewers
+Status: superseded by D04.
 Date: 2026-12-21
 Decision: Add `critic` as a second verdict role after all required reviewers PASS on the same SHA. Critic PASS requires zero blocker/major; critic FAIL requires at least one. New manifests default to `policy.critic: required`; `advisory` and `off` remain available.
 Reason: Reviewer checks correctness and evidence; critic checks quest intent fit, design, scope and risk before merge.
@@ -17,3 +18,9 @@ Date: 2026-12-21
 Decision: All long-running sessions, scripts and checks run with leases, heartbeats, soft no-progress bounds, hard deadlines and process-group cleanup. `program.py run` is the per-run supervisor; `watchdog.py` is the single-instance backup reaper for stale leases. Stalls interrupt the session, cancel task-owned jobs and retry within policy (max 2 per unit), then block and stop.
 Reason: The previous passive turn-triggered watch tools cannot act while a pipeline child is hung and no turn is running.
 Consequences: No LLM waits or polls in the mechanical path. Actions are scoped to recorded leases/sessions/process groups and recorded in events; sessions are never deleted.
+
+## D04 Advisory critic by default
+Date: 2026-12-22
+Decision: New task manifests and programs default to `policy.critic: advisory`. `required` is opt-in for risk units or quests with a recorded spec; `off` still skips the critic.
+Reason: In the first full run (fracttal-prod-followups, 4 critic calls) the critic produced no blocker/major the reviewer had not already flagged; its single FAIL was a severity bump of a reviewer minor, contradicted by a second critic on the same SHA. It added about 44 minutes of wall time and duplicated reviewer findings.
+Consequences: Advisory critic still runs after reviewers PASS, records blockers/majors as `follow_ups`, and never blocks merge on verdict; operational failures (stall, no family, missing report) still block. Existing explicit `required` manifests are unchanged; v1 migration stays `off`. Supersedes D02.

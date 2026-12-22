@@ -18,7 +18,7 @@ watchdog.py           backup reaper for stale leases, process groups and session
 task.py report        ingest the structured report, record the call, advance state
 watch.py              every turn: stalls, rate limits, fan-out, budget
 supervise.py          live state: status, rate-limit probe, interrupt, job cancel
-gate.py unit          G2: SHA, scope, secrets, reviewer PASS, critic PASS, evidence
+gate.py unit          G2: SHA, scope, secrets, reviewer PASS, critic PASS (when required), evidence
 gate.py premerge      G3 read-only: clean target, serial lock
 integrate.py          G3: premerge, rebase, range-diff, checks, merge, smoke
 git merge             the orchestrator performs the merge (never the tools)
@@ -220,8 +220,8 @@ pipeline.py run-task --task SLUG [--max-concurrency N] [--resume] [--cleanup] [-
 ```
 
 Drives real server sessions through `agentapi.py`: worktree, brief, worker,
-report ingest, reviewers, blocking critic (policy `required` by default),
-failure forwarding, gates and merge. Session waits are bounded by
+report ingest, reviewers, critic (policy `advisory` by default; `required`
+blocks), failure forwarding, gates and merge. Session waits are bounded by
 `supervision.wait_for_session` with soft no-progress and hard deadlines; stalls
 interrupt/cancel jobs and retry within policy (max 2 per unit). See
 `references/pipeline.md` and `references/program.md`. Exit 0 when every unit is

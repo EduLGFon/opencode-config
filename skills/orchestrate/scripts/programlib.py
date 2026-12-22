@@ -68,7 +68,7 @@ def init_program(
     ref: str,
     *,
     policy: str = "default",
-    critic: str = "required",
+    critic: str = "advisory",
     budget_usd: float | None = None,
     start_sha: str | None = None,
 ) -> dict:

@@ -213,6 +213,7 @@ high/xhigh/max; reviewer policy is unchanged and uses other tier-2 families.
 
 Risk raises review depth; it does not block delegation or auto-merge. The two
 reviewers do not share findings, and a disagreement counts as FAIL. New manifests
-default to `policy.critic: required`: after all required reviewers PASS, a
-blocking critic reviews quest intent fit, design, risk and scope before merge.
-`advisory` records critic blockers as follow-ups; `off` skips the critic.
+default to `policy.critic: advisory`: after all required reviewers PASS, the
+critic reviews quest intent fit, design, risk and scope; blockers/majors become
+follow-ups. Use `required` for risk units or quests with a recorded spec to block
+merge on critic FAIL; `off` skips the critic.

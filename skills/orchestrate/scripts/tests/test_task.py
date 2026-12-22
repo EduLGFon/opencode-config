@@ -377,6 +377,8 @@ class TaskCliTest(unittest.TestCase):
             "src/x.py",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+        manifest = json.loads((self.root / "cli" / "task.json").read_text())
+        self.assertEqual(manifest["policy"]["critic"], "advisory")
         result = self.run_cli("status", "--task", "cli")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("u1", result.stdout)
@@ -429,6 +431,31 @@ class TaskCliTest(unittest.TestCase):
         text = tasklib.format_status(data)
         self.assertIn("CRITIC", text)
         self.assertIn("0/1", text)
+
+    def test_status_shows_advisory_critic_verdict(self) -> None:
+        manifest = tasklib.new_manifest(
+            "t", str(self.root), "main", critic="advisory", start_sha=SHA
+        )
+        unit = tasklib.unit_template(
+            "u1", "x", ["src/x.py"], state="passed",
+            model="opencode/deepseek-v4.1-flash-free#max", implementer_family="deepseek",
+        )
+        unit["verdicts"] = [
+            {
+                "role": "critic",
+                "verdict": "FAIL",
+                "family": "muse",
+                "sha": SHA,
+                "model": "opencode/muse-ember-1.1-free#low",
+            }
+        ]
+        manifest["units"]["u1"] = unit
+        data = tasklib.status(manifest)
+        self.assertEqual(data["critic"], "advisory")
+        self.assertEqual(data["units"][0]["critic"], "adv:FAIL")
+        text = tasklib.format_status(data)
+        self.assertIn("critic: advisory", text)
+        self.assertIn("adv:FAIL", text)
 
     def test_cli_usage_reports_tokens(self) -> None:
         self.assertEqual(
@@ -711,7 +738,7 @@ class CriticAndSchemaTest(unittest.TestCase):
     def test_new_manifest_is_v2_with_explicit_critic_policy(self) -> None:
         manifest = tasklib.new_manifest("t", str(self.root), "main")
         self.assertEqual(manifest["version"], tasklib.SCHEMA_VERSION)
-        self.assertEqual(manifest["policy"]["critic"], "required")
+        self.assertEqual(manifest["policy"]["critic"], "advisory")
         self.assertIn("verdicts", tasklib.unit_template("u1", "x", ["a"]))
 
     def test_v1_manifest_migrates_reviewer_verdicts(self) -> None:
@@ -809,7 +836,9 @@ class CriticAndSchemaTest(unittest.TestCase):
         manifest["units"]["u1"]["state"] = "running"
         tasklib.save("t", manifest)
         tasklib.ingest_report("t", worker_report())
-        tasklib.ingest_report("t", reviewer_report("beam"))
+        self.assertEqual(
+            tasklib.ingest_report("t", reviewer_report("beam"))["state"], "critiquing"
+        )
         result = tasklib.ingest_report(
             "t",
             critic_report(
@@ -840,6 +869,25 @@ class CriticAndSchemaTest(unittest.TestCase):
         ]
         errors, _ = tasklib.validate_manifest(manifest)
         self.assertTrue(any("critic PASS" in error for error in errors))
+
+    def test_merged_advisory_without_critic_validates(self) -> None:
+        manifest = self.base_manifest("advisory")
+        unit = manifest["units"]["u1"]
+        unit["state"] = "merged"
+        unit["worker_sha"] = SHA
+        unit["reviewed_sha"] = SHA
+        unit["merge_sha"] = SHA2
+        unit["verdicts"] = [
+            {
+                "role": "reviewer",
+                "verdict": "PASS",
+                "family": "beam",
+                "sha": SHA,
+                "model": "opencode/beam-contributor#low",
+            }
+        ]
+        errors, _ = tasklib.validate_manifest(manifest)
+        self.assertFalse(any("critic PASS" in error for error in errors))
 
 
 if __name__ == "__main__":

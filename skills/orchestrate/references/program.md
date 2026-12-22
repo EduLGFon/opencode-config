@@ -28,7 +28,7 @@ Each quest's derived task slug is `<program>-<qid>`; `--task` can override it.
   critics and handoff.
 - `plan`: a standard `plan.py` SPEC JSON. The runner overrides `task`,
   `target.repo`, `target.ref`, `target.start_sha`, `policy` and `critic`
-  from the program and current target SHA.
+  from the program and current target SHA. `--critic` defaults to `advisory`.
 
 Plans are precomputed. If an earlier quest changes an assumed contract or path,
 the runner stops on the gate/merge conflict instead of silently replanning. A

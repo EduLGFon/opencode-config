@@ -657,6 +657,33 @@ class PipelineTests(unittest.TestCase):
         unit = tasklib.load("demo")["units"]["u1"]
         self.assertTrue(any("consider simpler design" in item for item in unit["follow_ups"]))
 
+    def test_advisory_critic_runs_on_resume_from_critiquing(self) -> None:
+        self.make_manifest(critic="advisory")
+        manifest = tasklib.load("demo")
+        unit = manifest["units"]["u1"]
+        unit["state"] = "critiquing"
+        unit["worker_sha"] = SHA
+        unit["reviewed_sha"] = SHA
+        unit["verdicts"] = [
+            {
+                "role": "reviewer",
+                "verdict": "PASS",
+                "family": "deepseek",
+                "sha": SHA,
+                "model": "opencode/deepseek-v4.1-flash-free#low",
+            }
+        ]
+        tasklib.save("demo", manifest)
+        finding = {"severity": "major", "message": "consider simpler design"}
+        api = ScriptedApi([], [], [critic_report("FAIL", findings=[finding])])
+        api.worker_sha = SHA
+        result = self.build(api).run_unit("u1")
+        self.assertEqual(result["action"], "merged", result)
+        self.assertEqual(api.launched_reviewers, 0)
+        self.assertEqual(api.launched_critics, 1)
+        unit = tasklib.load("demo")["units"]["u1"]
+        self.assertTrue(any("consider simpler design" in item for item in unit["follow_ups"]))
+
     def test_critic_blocked_retries_next_family(self) -> None:
         self.make_manifest()
         api = ScriptedApi([worker_report()], [reviewer_report()], [critic_report("BLOCKED")])

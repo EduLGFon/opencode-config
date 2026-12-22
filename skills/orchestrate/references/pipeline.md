@@ -73,11 +73,11 @@ run-unit
   │    FAIL      -> fix prompt to the same worker session (blockers, majors and
   │                failing commands only) -> wait -> re-review new SHA
   │    BLOCKED   -> try another independent family
-  ├─ critic phase (required by default for new manifests)
+  ├─ critic phase (advisory by default for new manifests; required blocks)
   │    PASS      -> gate.py unit -> integrate
-  │    FAIL      -> fix prompt to worker -> new SHA -> reviewers re-PASS -> critic
+  │    FAIL      -> required: fix prompt to worker -> new SHA -> reviewers re-PASS -> critic
+  │                 advisory: blockers/majors recorded as follow-ups; merge continues
   │    BLOCKED   -> try another independent family; never PASS
-  │    advisory  -> blockers/majors recorded as follow-ups; merge continues
   └─ integrate.py
        premerge gate -> serial lock -> re-check target -> rebase -> range-diff
        -> rerun acceptance -> merge --no-ff -> verify unit-only diff -> smoke
@@ -88,7 +88,9 @@ use a family different from the implementer's and prefers a family not used by
 reviewers. Under `tier2-only` risk units the three-family pool can be exhausted by
 implementer plus two reviewers; sharing a reviewer family is then allowed.
 Critic PASS requires zero blocker/major findings; FAIL requires at least one.
-Reviewers and critics share the review-round cap (3) and worker-resume cap (2).
+Under `advisory` a FAIL does not block; operational failures (stall retries
+exhausted, no independent family, missing report) still block. Reviewers and
+critics share the review-round cap (3) and worker-resume cap (2).
 
 ## Stall handling
 

@@ -145,7 +145,7 @@ def ingest_report(slug: str, report: dict, source: str | None = None) -> dict:
                 needed = required_reviews(unit)
                 if len(approved_review_families(unit)) >= needed and unit.get("worker_sha"):
                     unit["reviewed_sha"] = unit["worker_sha"]
-                    if critic_mode(manifest) == "required" and not approved_critic_families(unit):
+                    if critic_mode(manifest) in ("required", "advisory") and not approved_critic_families(unit):
                         unit["state"] = "critiquing"
                     else:
                         unit["state"] = "passed"

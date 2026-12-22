@@ -102,6 +102,7 @@ class PlanTestCase(unittest.TestCase):
         )
         self.assertEqual(data["task"], spec["task"])
         self.assertEqual(data["policy"], "default")
+        self.assertEqual(data["critic"], "advisory")
         self.assertEqual(self.wave_ids(data), [["u1", "u2"], ["u3"]])
         self.assertEqual(data["order"], ["u1", "u2", "u3"])
         self.assertEqual(len(data["warnings"]), 1)

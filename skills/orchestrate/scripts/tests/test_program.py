@@ -131,6 +131,7 @@ class ProgramTest(unittest.TestCase):
 
     def test_ordered_quests_chain_target_sha_and_write_handoffs(self) -> None:
         programlib.init_program("demo", str(self.repo), "main")
+        self.assertEqual(programlib.load("demo")["policy"]["critic"], "advisory")
         self.add_plan("q1", final=SHA1, follow_ups=["cleanup doc"])
         self.add_plan("q2", final=SHA2)
         result = self.runner().run()
