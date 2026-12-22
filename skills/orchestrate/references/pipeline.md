@@ -92,8 +92,12 @@ implementer plus two reviewers; sharing a reviewer family is then allowed.
 Critic PASS requires zero blocker/major findings; FAIL requires at least one.
 Under `advisory` a FAIL does not block; operational failures (stall retries
 exhausted, no independent family, missing report) still block. Role selection skips families whose recent calls hit quota, rate-limit,
-usage-limit or unavailable errors; rate-limit cooldowns last 10 minutes.
+usage-limit or unavailable errors; rate-limit cooldowns last 10 minutes and are
+shared across tasks in `/tmp/opencode/orchestrate/rate-limits.json`.
 Reviewers and critics share the review-round cap (3) and worker-resume cap (2).
+`review_rounds`, `resume_calls` and `model_switches` are persisted in the unit so
+restarts cannot reset caps. Consecutive FAIL reports sharing a blocking finding
+record `repeat_failures`; the third raises and blocks the unit instead of looping.
 
 ## Stall handling
 

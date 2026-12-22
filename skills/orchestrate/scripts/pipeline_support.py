@@ -14,6 +14,7 @@ from pathlib import Path
 import brief
 import integrate
 import tasklib
+from rate_limits import shared_cooling_families
 
 SKILL_DIR = Path(__file__).resolve().parent
 JSON_BLOCK = re.compile(r"```json\s*(\{.*?\})\s*```", re.DOTALL)
@@ -131,6 +132,16 @@ def collected_blocking_findings(task: str, unit: dict, report: dict) -> list[dic
     for finding in blocking_findings(report):
         add(finding)
     return collected
+
+
+def blocking_finding_keys(report: dict) -> list[str]:
+    keys: list[str] = []
+    for finding in blocking_findings(report):
+        message = " ".join(str(finding.get("message") or "").lower().split())[:160]
+        keys.append(
+            f"{finding.get('file') or ''}:{finding.get('line') or 0}:{message}"
+        )
+    return sorted(set(keys))
 
 
 def fix_prompt(
@@ -272,13 +283,16 @@ def check_model_policy(manifest: dict, model: str | None) -> str | None:
 
 
 def cooling_families(manifest: dict, at: datetime | None = None) -> list[str]:
-    """Families whose recent rate-limit hit is still in cooldown."""
+    """Families cooling down in this task or the shared account ledger."""
     families: list[str] = []
     for row in tasklib.rate_cooldowns(manifest, at=at):
         if not row.get("cooling"):
             continue
         family = tasklib.model_family(row.get("model"))
         if family and family not in families:
+            families.append(family)
+    for family in shared_cooling_families(tasklib.ROOT, at=at):
+        if family not in families:
             families.append(family)
     return families
 
@@ -291,12 +305,16 @@ def choose_implementer(manifest: dict, unit: dict) -> str | None:
         family = tasklib.model_family(model)
         if family not in excluded:
             return model
-        candidates = tasklib.reviewer_candidates(None, policy, exclude_families=excluded)
+        candidates = tasklib.reviewer_candidates(
+            None, policy, exclude_families=excluded, role="worker"
+        )
         for candidate in candidates:
             if candidate["model"] != model:
                 return candidate["model"]
-        return model
-    candidates = tasklib.reviewer_candidates(None, policy, exclude_families=excluded)
+        return None
+    candidates = tasklib.reviewer_candidates(
+        None, policy, exclude_families=excluded, role="worker"
+    )
     return candidates[0]["model"] if candidates else None
 
 
@@ -320,6 +338,7 @@ def choose_reviewer(manifest: dict, unit: dict, exclude: list[str]) -> dict | No
         exclude_families=list(
             dict.fromkeys(exclude + cooling_families(manifest) + unavailable_families(manifest))
         ),
+        role="reviewer",
     )
     for candidate in candidates:
         if candidate["model"] != unit.get("model"):
@@ -343,9 +362,12 @@ def choose_critic(manifest: dict, unit: dict, exclude: list[str]) -> dict | None
         family,
         policy,
         exclude_families=list(dict.fromkeys(base_exclude + reviewer_families)),
+        role="critic",
     )
     if not candidates:
-        candidates = tasklib.reviewer_candidates(family, policy, exclude_families=base_exclude)
+        candidates = tasklib.reviewer_candidates(
+            family, policy, exclude_families=base_exclude, role="critic"
+        )
     for candidate in candidates:
         if candidate["model"] != unit.get("model"):
             return candidate

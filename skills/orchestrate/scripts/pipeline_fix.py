@@ -23,7 +23,7 @@ from pipeline_support import (
 
 
 class FixMixin:
-    def fix_worker(self, uid: str, report: dict, resumed: int, switched: int) -> tuple[int, int]:
+    def fix_worker(self, uid: str, report: dict) -> None:
         manifest = self.store.load()
         unit = manifest["units"][uid]
         problem = check_launch(manifest, uid, "worker") or check_model_policy(
@@ -35,6 +35,8 @@ class FixMixin:
         if not session:
             raise PipelineError("worker session is missing; cannot resume")
         model = unit.get("model") or ""
+        resumed = int(unit.get("resume_calls") or 0)
+        switched = int(unit.get("model_switches") or 0)
         if resumed >= 2:
             raise PipelineError("resume cap reached")
         if resumed == 0:
@@ -43,7 +45,9 @@ class FixMixin:
             target_model = tasklib.next_variant(model)
             if not target_model:
                 candidates = tasklib.reviewer_candidates(
-                    None, (manifest.get("policy") or {}).get("name", "default")
+                    None,
+                    (manifest.get("policy") or {}).get("name", "default"),
+                    role="worker",
                 )
                 target_model = next(
                     (item["model"] for item in candidates if item["base"] != tasklib.model_base(model)),
@@ -56,10 +60,14 @@ class FixMixin:
                         {
                             "model": target_model,
                             "implementer_family": tasklib.model_family(target_model),
+                            "model_switches": switched + 1,
                         }
                     )
                 )
                 switched += 1
+        self.store.update(
+            lambda m: m["units"][uid].update({"resume_calls": resumed + 1})
+        )
         fresh_session = False
         limited_bases: set[str] = set()
         limited_families: list[str] = []
@@ -195,7 +203,6 @@ class FixMixin:
         next_report["tier"] = tier_for(next_report["model"])
         next_report["family"] = next_report.get("family") or tasklib.model_family(next_report["model"])
         self.store.ingest(next_report)
-        return resumed + 1, switched
 
     # --------------------------------------------------------- worker contract
 

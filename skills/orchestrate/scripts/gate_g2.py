@@ -9,6 +9,7 @@ import tasklib
 from gate_utils import (
     added_lines,
     counted_verdicts,
+    criterion_covered,
     git,
     latest_role,
     line_label,
@@ -237,6 +238,148 @@ def g2_checks(manifest: dict, slug: str, uid: str) -> tuple[list[dict], list[str
         else:
             ok("secret_scan", "no secret-looking paths or added lines")
 
+    if not base_ok or not sha_ok or worktree_path is None:
+        fail("commit_hygiene", "not run: invalid base/SHA pin or missing worktree")
+    else:
+        code, out, err = git(
+            worktree_path,
+            "log",
+            "--format=%an%x00%ae%x00%cn%x00%ce%x00%P",
+            f"{base_sha}..{reviewed_sha}",
+        )
+        if code != 0:
+            fail("commit_hygiene", f"git log failed: {err or out}")
+        else:
+            commits = [line for line in out.splitlines() if line.strip()]
+            hygiene: list[str] = []
+            if not commits:
+                hygiene.append("no commits between base and reviewed SHA")
+            code_name, global_name, _ = git(
+                worktree_path, "config", "--global", "--get", "user.name"
+            )
+            code_email, global_email, _ = git(
+                worktree_path, "config", "--global", "--get", "user.email"
+            )
+            expected_name = global_name.strip() if code_name == 0 else ""
+            expected_email = global_email.strip() if code_email == 0 else ""
+            if not expected_name or not expected_email:
+                hygiene.append("global git user.name/user.email is missing")
+            for line in commits:
+                parts = line.split("\0")
+                if len(parts) < 5:
+                    continue
+                author_name, author_email, committer_name, committer_email, parents = parts[:5]
+                if len(parents.split()) > 1:
+                    hygiene.append(f"merge commit in unit history ({author_name})")
+                if expected_name and author_name != expected_name:
+                    hygiene.append(
+                        f"author name {author_name!r} != global {expected_name!r}"
+                    )
+                if expected_email and author_email != expected_email:
+                    hygiene.append(
+                        f"author email {author_email!r} != global {expected_email!r}"
+                    )
+                if expected_name and committer_name != expected_name:
+                    hygiene.append(
+                        f"committer name {committer_name!r} != global {expected_name!r}"
+                    )
+                if expected_email and committer_email != expected_email:
+                    hygiene.append(
+                        f"committer email {committer_email!r} != global {expected_email!r}"
+                    )
+            code_local, local_name, _ = git(
+                worktree_path, "config", "--local", "--get", "user.name"
+            )
+            code_local_email, local_email, _ = git(
+                worktree_path, "config", "--local", "--get", "user.email"
+            )
+            if code_local == 0 or code_local_email == 0:
+                hygiene.append("per-repo user.name/user.email override present")
+            hygiene = list(dict.fromkeys(hygiene))
+            if hygiene:
+                fail("commit_hygiene", "; ".join(hygiene))
+            else:
+                ok("commit_hygiene", f"{len(commits)} commit(s) use the global identity")
+
+    current_pass_reviewers = [
+        report
+        for report in reviewer_reports
+        if report.get("status") == "PASS"
+        and (
+            not reviewed_sha
+            or not isinstance(report.get("sha"), str)
+            or report.get("sha") == reviewed_sha
+        )
+    ]
+    coverage_problems: list[str] = []
+    if not changed or worker is None or not current_pass_reviewers:
+        coverage_problems.append("not run: missing diff, worker report or current reviewer PASS report")
+    else:
+        expected = {norm_path(path) for path in changed}
+        worker_files = worker.get("files")
+        if not isinstance(worker_files, list):
+            coverage_problems.append("worker report files is not a list")
+        else:
+            actual = {norm_path(str(path)) for path in worker_files if str(path).strip()}
+            missing = sorted(expected - actual)
+            extra = sorted(actual - expected)
+            if missing:
+                coverage_problems.append("worker report missing changed files: " + ", ".join(missing))
+            if extra:
+                coverage_problems.append("worker report lists non-diff files: " + ", ".join(extra))
+        unit_acceptance = [
+            str(item) for item in (unit.get("acceptance") or []) if str(item).strip()
+        ]
+        for report in current_pass_reviewers:
+            label = report.get("_path", "reviewer report")
+            files = report.get("files")
+            if not isinstance(files, list):
+                coverage_problems.append(f"{label}: files is not a list")
+            else:
+                actual = {norm_path(str(path)) for path in files if str(path).strip()}
+                missing = sorted(expected - actual)
+                extra = sorted(actual - expected)
+                if missing:
+                    coverage_problems.append(f"{label}: files missing: " + ", ".join(missing))
+                if extra:
+                    coverage_problems.append(f"{label}: files outside diff: " + ", ".join(extra))
+            commands = report.get("commands")
+            if not isinstance(commands, list) or not commands:
+                coverage_problems.append(f"{label}: no reviewer commands")
+            else:
+                failed = [
+                    str(command.get("cmd"))
+                    for command in commands
+                    if not isinstance(command, dict) or command.get("exit") != 0
+                ]
+                if failed:
+                    coverage_problems.append(f"{label}: reviewer command failed: " + ", ".join(failed))
+            acceptance = report.get("acceptance")
+            if not isinstance(acceptance, list) or not acceptance:
+                coverage_problems.append(f"{label}: no reviewer acceptance evidence")
+            else:
+                not_passed = [
+                    str(item.get("criterion") or "?")
+                    for item in acceptance
+                    if not isinstance(item, dict) or item.get("pass") is not True
+                ]
+                if not_passed:
+                    coverage_problems.append(
+                        f"{label}: reviewer acceptance not passed: " + ", ".join(not_passed)
+                    )
+                for criterion in unit_acceptance:
+                    if not criterion_covered(criterion, acceptance):
+                        coverage_problems.append(
+                            f"{label}: acceptance does not cover unit criterion: {criterion}"
+                        )
+    if coverage_problems:
+        fail("report_coverage", "; ".join(coverage_problems))
+    else:
+        ok(
+            "report_coverage",
+            f"{len(current_pass_reviewers)} reviewer PASS report(s) cover {len(changed)} changed file(s)",
+        )
+
     required = tasklib.required_reviews(unit)
     families, same, stale = verdict_summary(unit)
     review_problems: list[str] = []
@@ -286,8 +429,32 @@ def g2_checks(manifest: dict, slug: str, uid: str) -> tuple[list[dict], list[str
         )
 
     critic_mode = tasklib.critic_mode(manifest)
-    if critic_mode != "required":
-        ok("critic_verdicts", f"critic not required (mode {critic_mode})")
+    if critic_mode == "off":
+        ok("critic_verdicts", "critic not required (mode off)")
+    elif critic_mode != "required":
+        critic_reports = [report for report in reports if report.get("role") == "critic"]
+        current_critic = [
+            report
+            for report in critic_reports
+            if not reviewed_sha
+            or not isinstance(report.get("sha"), str)
+            or report.get("sha") == reviewed_sha
+        ]
+        stale_critic = [report for report in critic_reports if report not in current_critic]
+        warnings: list[str] = []
+        if stale_critic:
+            warnings.append(f"{len(stale_critic)} stale critic report(s) ignored")
+        for report in current_critic:
+            errors = tasklib.validate_report(report)
+            label = report.get("_path", "critic report")
+            if errors:
+                warnings.append(f"{label}: invalid: " + "; ".join(errors))
+            elif report.get("family") == unit.get("implementer_family"):
+                warnings.append(f"{label}: implementer family")
+        detail = f"critic not required (mode {critic_mode}); {len(current_critic)} report(s)"
+        if warnings:
+            detail += "; warning: " + "; ".join(warnings)
+        ok("critic_verdicts", detail)
     else:
         critic_reports = [report for report in reports if report.get("role") == "critic"]
         cfamilies, csame, cstale = verdict_summary(unit, "critic")

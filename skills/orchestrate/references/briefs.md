@@ -69,6 +69,10 @@ Constraints:
 - Before reporting DONE, re-read your diff against the objective and map every
   behavior change to a test or explicit manual evidence in your report;
   `git status --porcelain` must be empty and you must report the HEAD SHA.
+- For bug fixes add a regression test that fails before the fix and passes after;
+  record the base-failure evidence. A skipped test is not behavior evidence.
+- Set `acceptance[].method` to `test`, `manual` or `command`; manual evidence
+  states steps and observed result.
 - If the objective is already satisfied with no changes, report NO-OP.
 - If BLOCKED, do not commit a partial guess.
 
@@ -151,7 +155,10 @@ Do:
 - Risk units (security, persistent-data, public-api): run the full build, format
   (check mode), lint/analyze and full test suite.
 - Treat a behavior change without a new test or explicit manual acceptance
-  evidence as a major finding.
+  evidence as a major finding. For bug fixes verify the regression test would fail
+  without the fix; a skipped test is not behavior evidence.
+- Require `acceptance[].method` (`test`, `manual` or `command`) and concrete steps
+  plus observed result for manual evidence.
 - Do not modify tracked files. Clean up untracked artifacts you create; never
   delete pre-existing untracked files that you did not create. Do not fix the
   findings yourself: report them and let the worker or utility apply the fix.

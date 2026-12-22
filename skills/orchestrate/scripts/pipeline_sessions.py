@@ -175,6 +175,7 @@ class SessionSupervisionMixin:
             None,
             (manifest.get("policy") or {}).get("name", "default"),
             exclude_families=list(dict.fromkeys(excluded_families)),
+            role="worker",
         )
         for item in candidates:
             if item["base"] in excluded_bases:
@@ -232,6 +233,7 @@ class SessionSupervisionMixin:
                     None,
                     (manifest.get("policy") or {}).get("name", "default"),
                     exclude_families=list(dict.fromkeys(excluded)),
+                    role="worker",
                 )
                 if item["base"] != tasklib.model_base(current)
             ]

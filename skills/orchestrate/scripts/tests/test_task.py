@@ -240,6 +240,12 @@ class TaskLibTest(unittest.TestCase):
         report["family"] = ""
         errors = tasklib.validate_report(report)
         self.assertTrue(any("family" in error for error in errors))
+        report = worker_report()
+        report["acceptance"][0]["method"] = "magic"
+        errors = tasklib.validate_report(report)
+        self.assertTrue(any("method must be test, manual or command" in error for error in errors))
+        report["acceptance"][0]["method"] = "manual"
+        self.assertFalse(any("method must be" in error for error in tasklib.validate_report(report)))
 
     def test_reviewer_fail_requires_blocking_finding(self) -> None:
         report = reviewer_report("beam", status="FAIL", findings=[])
@@ -307,6 +313,11 @@ class TaskLibTest(unittest.TestCase):
         self.assertEqual(metrics["roles"]["critic"]["duplicate_findings"], 1)
         self.assertEqual(metrics["units"]["u1"]["verdicts"]["critic"], 1)
         self.assertEqual(metrics["units"]["u1"]["first_pass_round"]["reviewer"], 1)
+        self.assertIn("reviewer", metrics["models"])
+        aggregate = tasklib.aggregate_role_metrics([manifest])
+        self.assertEqual(aggregate["tasks"], 1)
+        self.assertEqual(aggregate["roles"]["critic"]["fail"], 1)
+        self.assertIn("reviewer", tasklib.format_role_metrics(aggregate))
         status = tasklib.status(manifest)
         self.assertIn("roles", status)
         self.assertEqual(status["roles"]["roles"]["critic"]["fail"], 1)
@@ -452,6 +463,12 @@ class TaskCliTest(unittest.TestCase):
         result = self.run_cli("status", "--task", "cli")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("u1", result.stdout)
+        result = self.run_cli("metrics", "--task", "cli", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload["tasks"], 1)
+        self.assertIn("roles", payload)
+        self.assertIn("models", payload)
         result = self.run_cli("check", "--task", "cli")
         self.assertEqual(result.returncode, 0, result.stderr)
         result = self.run_cli("render", "--task", "cli")
@@ -755,6 +772,16 @@ class TaskLibModelSelectionTest(unittest.TestCase):
         self.assertTrue(all(item["tier"] in (0, 1) for item in candidates))
         self.assertFalse(any(item["family"] == "deepseek" for item in candidates))
         self.assertEqual(candidates[0]["tier"], 0)
+
+    def test_role_variant_preferences(self) -> None:
+        reviewer = tasklib.reviewer_candidates("beam", "default", role="reviewer")[0]
+        critic = tasklib.reviewer_candidates("beam", "default", role="critic")[0]
+        worker = tasklib.reviewer_candidates("beam", "default", role="worker")[0]
+        explore = tasklib.reviewer_candidates("beam", "default", role="explore")[0]
+        self.assertEqual(reviewer["variant"], "high")
+        self.assertEqual(critic["variant"], "high")
+        self.assertEqual(worker["variant"], "high")
+        self.assertEqual(explore["variant"], "low")
 
     def test_tier2_only_reviewer_candidates_stay_in_pool(self) -> None:
         candidates = tasklib.reviewer_candidates("deepseek", "tier2-only")

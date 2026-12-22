@@ -65,10 +65,14 @@ class Store:
 
 
 def compact_rows(rows: list[dict]) -> list[dict]:
-    return [
-        {"cmd": row["cmd"], "exit": row["exit"], "duration_s": row["duration_s"]}
-        for row in rows
-    ]
+    compact: list[dict] = []
+    for row in rows:
+        entry = {"cmd": row["cmd"], "exit": row["exit"], "duration_s": row["duration_s"]}
+        for key in ("flaky", "attempts", "first_exit"):
+            if key in row:
+                entry[key] = row[key]
+        compact.append(entry)
+    return compact
 
 
 def run_check(cmd: str, cwd: Path, timeout: int) -> dict:
@@ -331,11 +335,18 @@ class Integrator:
         # Post-merge smoke. The unit acceptance is the fastest repo-specific proxy.
         smoke_rows: list[dict] = []
         for cmd in unit.get("acceptance") or []:
+            base_name = f"{self.unit_id}-smoke-{len(smoke_rows) + 1}"
             row = run_check(str(cmd), repo, self.check_timeout)
-            evidence = (
-                tasklib.evidence_dir(self.task)
-                / f"{self.unit_id}-smoke-{len(smoke_rows) + 1}.log"
-            )
+            evidence = tasklib.evidence_dir(self.task) / f"{base_name}.log"
+            if row["exit"] != 0:
+                first = row
+                tail(evidence, first.pop("output"))
+                retry = run_check(str(cmd), repo, self.check_timeout)
+                retry["attempts"] = 2
+                retry["first_exit"] = first["exit"]
+                retry["flaky"] = retry["exit"] == 0
+                evidence = tasklib.evidence_dir(self.task) / f"{base_name}-retry.log"
+                row = retry
             tail(evidence, row.pop("output"))
             smoke_rows.append(row)
             if row["exit"] != 0:

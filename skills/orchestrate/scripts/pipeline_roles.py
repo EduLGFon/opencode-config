@@ -156,6 +156,7 @@ class RolesMixin:
                                 + unavailable_families(manifest)
                             )
                         ),
+                        role="worker",
                     )
                     if item["base"] not in tried_bases
                 ]
@@ -205,7 +206,9 @@ class RolesMixin:
                 return {"action": "pass", "approved": approved}
             candidate = choose_reviewer(manifest, unit, exclude + approved)
             if not candidate:
-                raise PipelineError("no independent reviewer family available")
+                cooling = cooling_families(manifest)
+                detail = f"; cooling families: {', '.join(cooling)}" if cooling else ""
+                raise PipelineError("no independent reviewer family available" + detail)
             exclude.append(candidate["family"])
             before = len(tasklib.approved_review_families(unit))
             try:
@@ -247,7 +250,9 @@ class RolesMixin:
                 return {"action": "pass", "approved": approved}
             candidate = choose_critic(manifest, unit, exclude)
             if not candidate:
-                raise PipelineError("no independent critic family available")
+                cooling = cooling_families(manifest)
+                detail = f"; cooling families: {', '.join(cooling)}" if cooling else ""
+                raise PipelineError("no independent critic family available" + detail)
             exclude.append(candidate["family"])
             before = len(tasklib.approved_critic_families(unit))
             try:

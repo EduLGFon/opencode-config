@@ -24,8 +24,9 @@ Each quest's derived task slug is `<program>-<qid>`; `--task` can override it.
 
 ## Quest files
 
-- `spec` (optional path): objective, constraints and context referenced by
-  critics and handoff.
+- `spec` (path to the structured quest spec): objective, constraints, non-goals,
+  acceptance, contracts and risks referenced by critics and handoff. Required when
+  the program policy has `critic: required`; see `references/quest-spec.md`.
 - `plan`: a standard `plan.py` SPEC JSON. The runner overrides `task`,
   `target.repo`, `target.ref`, `target.start_sha`, `policy` and `critic`
   from the program and current target SHA. `--critic` defaults to `advisory`.
@@ -33,6 +34,13 @@ Each quest's derived task slug is `<program>-<qid>`; `--task` can override it.
 Plans are precomputed. If an earlier quest changes an assumed contract or path,
 the runner stops on the gate/merge conflict instead of silently replanning. A
 fresh orchestrator session resolves that quest from `program.py next`.
+
+## Quest spec template
+
+Every quest spec must use the six required sections in `references/quest-spec.md`
+(Objective, Constraints, Non-goals, Acceptance, Contracts, Risks).
+`program.py add-quest` validates the file when `--spec` is given and requires it
+when `policy.critic` is `required`.
 
 ## Commands
 

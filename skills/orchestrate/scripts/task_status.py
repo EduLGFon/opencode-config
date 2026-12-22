@@ -160,28 +160,63 @@ def _finding_duplicate(finding: dict, others: list[dict]) -> bool:
     return False
 
 
+def _metric_row() -> dict:
+    return {
+        "calls": 0,
+        "outcomes": {},
+        "verdicts": 0,
+        "pass": 0,
+        "fail": 0,
+        "blocked": 0,
+        "findings": {severity: 0 for severity in ("blocker", "major", "minor", "nit")},
+        "categories": {},
+        "novel_findings": 0,
+        "duplicate_findings": 0,
+    }
+
+
+def _bump_outcome(row: dict, outcome: str) -> None:
+    row["outcomes"][outcome] = row["outcomes"].get(outcome, 0) + 1
+
+
+def _bump_verdict(row: dict, state: str) -> None:
+    row["verdicts"] += 1
+    if state in ("pass", "fail", "blocked"):
+        row[state] += 1
+
+
+def _bump_finding(row: dict, finding: dict) -> None:
+    severity = str(finding.get("severity") or "")
+    if severity in row["findings"]:
+        row["findings"][severity] += 1
+    category = str(finding.get("category") or "uncategorized")
+    row["categories"][category] = row["categories"].get(category, 0) + 1
+
+
+def _merge_metric_rows(target: dict, source: dict) -> None:
+    for key, value in source.items():
+        if isinstance(value, dict):
+            dest = target.setdefault(key, {})
+            for item, count in value.items():
+                dest[item] = dest.get(item, 0) + count
+        else:
+            target[key] = target.get(key, 0) + value
+
+
 def role_metrics(manifest: dict) -> dict:
-    roles: dict[str, dict] = {}
-    for role in sorted(ROLES):
-        roles[role] = {
-            "calls": 0,
-            "outcomes": {},
-            "verdicts": 0,
-            "pass": 0,
-            "fail": 0,
-            "blocked": 0,
-            "findings": {severity: 0 for severity in ("blocker", "major", "minor", "nit")},
-            "categories": {},
-            "novel_findings": 0,
-            "duplicate_findings": 0,
-        }
+    roles = {role: _metric_row() for role in sorted(ROLES)}
+    models: dict[str, dict[str, dict]] = {}
     for call in manifest.get("calls", []):
         role = call.get("role")
         if role not in roles:
             continue
-        roles[role]["calls"] += 1
         outcome = str(call.get("outcome") or "unknown")
-        roles[role]["outcomes"][outcome] = roles[role]["outcomes"].get(outcome, 0) + 1
+        roles[role]["calls"] += 1
+        _bump_outcome(roles[role], outcome)
+        model = str(call.get("model") or "unknown")
+        row = models.setdefault(role, {}).setdefault(model, _metric_row())
+        row["calls"] += 1
+        _bump_outcome(row, outcome)
     unit_rows: dict[str, dict] = {}
     for uid, unit in (manifest.get("units") or {}).items():
         row = {"verdicts": {}, "first_pass_round": {}}
@@ -190,22 +225,19 @@ def role_metrics(manifest: dict) -> dict:
             row["verdicts"][role] = len(verdicts)
             first_pass = None
             for index, verdict in enumerate(verdicts, start=1):
-                roles[role]["verdicts"] += 1
                 state = str(verdict.get("verdict") or "").lower()
-                if state in ("pass", "fail", "blocked"):
-                    roles[role][state] += 1
+                model = str(verdict.get("model") or "unknown")
+                role_row = roles[role]
+                model_row = models.setdefault(role, {}).setdefault(model, _metric_row())
+                _bump_verdict(role_row, state)
+                _bump_verdict(model_row, state)
                 if first_pass is None and state == "pass":
                     first_pass = index
                 for finding in verdict.get("findings") or []:
                     if not isinstance(finding, dict):
                         continue
-                    severity = str(finding.get("severity") or "")
-                    if severity in roles[role]["findings"]:
-                        roles[role]["findings"][severity] += 1
-                    category = str(finding.get("category") or "uncategorized")
-                    roles[role]["categories"][category] = (
-                        roles[role]["categories"].get(category, 0) + 1
-                    )
+                    _bump_finding(role_row, finding)
+                    _bump_finding(model_row, finding)
             row["first_pass_round"][role] = first_pass
             if role == "critic":
                 reviewers_by_sha: dict[str, list[dict]] = {}
@@ -218,16 +250,59 @@ def role_metrics(manifest: dict) -> dict:
                     )
                 for verdict in verdicts:
                     reviewer_findings = reviewers_by_sha.get(str(verdict.get("sha") or ""), [])
+                    model = str(verdict.get("model") or "unknown")
+                    model_row = models.setdefault(role, {}).setdefault(model, _metric_row())
                     for finding in verdict.get("findings") or []:
                         if not isinstance(finding, dict):
                             continue
-                        if _finding_duplicate(finding, reviewer_findings):
-                            roles["critic"]["duplicate_findings"] += 1
-                        else:
-                            roles["critic"]["novel_findings"] += 1
+                        key = (
+                            "duplicate_findings"
+                            if _finding_duplicate(finding, reviewer_findings)
+                            else "novel_findings"
+                        )
+                        roles["critic"][key] += 1
+                        model_row[key] += 1
         unit_rows[uid] = row
-    return {"roles": roles, "units": unit_rows}
+    return {"roles": roles, "models": models, "units": unit_rows}
 
+
+def aggregate_role_metrics(manifests: list[dict]) -> dict:
+    roles = {role: _metric_row() for role in sorted(ROLES)}
+    models: dict[str, dict[str, dict]] = {}
+    units: list[dict] = []
+    for manifest in manifests:
+        data = role_metrics(manifest)
+        for role, row in data["roles"].items():
+            _merge_metric_rows(roles[role], row)
+        for role, per_model in data["models"].items():
+            for model, row in per_model.items():
+                target = models.setdefault(role, {}).setdefault(model, _metric_row())
+                _merge_metric_rows(target, row)
+        units.append({"task": manifest.get("task"), "units": data["units"]})
+    return {"tasks": len(manifests), "roles": roles, "models": models, "units": units}
+
+
+def format_role_metrics(data: dict) -> str:
+    lines = [f"Tasks: {data.get('tasks', 1)}"]
+    for role, row in data.get("roles", {}).items():
+        if not row["calls"] and not row["verdicts"]:
+            continue
+        lines.append(
+            f"{role:<9} calls={row['calls']} outcomes={row['outcomes']} "
+            f"verdicts={row['verdicts']} pass={row['pass']} fail={row['fail']} "
+            f"findings={row['findings']} novel={row['novel_findings']} "
+            f"duplicate={row['duplicate_findings']}"
+        )
+    for role, per_model in data.get("models", {}).items():
+        for model, row in sorted(per_model.items()):
+            if not row["calls"] and not row["verdicts"]:
+                continue
+            lines.append(
+                f"  {role:<9} {model} calls={row['calls']} verdicts={row['verdicts']} "
+                f"pass={row['pass']} fail={row['fail']} findings={row['findings']} "
+                f"novel={row['novel_findings']} duplicate={row['duplicate_findings']}"
+            )
+    return "\n".join(lines)
 
 def status(manifest: dict, at: datetime | None = None, rate_window_min: int = 30) -> dict:
     at = at or datetime.now(timezone.utc)

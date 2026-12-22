@@ -106,6 +106,9 @@ Post-merge checks run in the integration checkout through a reviewer or a utilit
 doing read-only checks. Prefer the repo's fastest integration check; if none exists,
 use the full test command.
 
+A failing post-merge smoke command is rerun once. A green rerun is recorded as
+`flaky` with `attempts: 2` and `first_exit`; revert only when the retry also fails.
+
 If they fail:
 
 1. Revert the unit's merge with a new commit immediately so the target stays green

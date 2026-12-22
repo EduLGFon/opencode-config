@@ -31,7 +31,14 @@ def report_contract(ctx: dict) -> str:
         "sha": SHA_TEXT[ctx["role"]],
         "files": ["changed/path"],
         "commands": [{"cmd": "exact command", "exit": 0, "duration_s": 0.0}],
-        "acceptance": [{"criterion": "criterion", "evidence": "observed evidence", "pass": True}],
+        "acceptance": [
+            {
+                "criterion": "criterion",
+                "evidence": "observed evidence",
+                "pass": True,
+                "method": "test",
+            }
+        ],
         "findings": [
             {
                 "severity": "blocker | major | minor | nit",
@@ -72,6 +79,12 @@ def report_contract(ctx: dict) -> str:
     elif ctx["role"] == "worker":
         lines.append(
             "- Report the HEAD SHA and a clean `git status --porcelain`; BLOCKED means no partial commit."
+        )
+        lines.append(
+            "- For bug fixes include a regression test that fails before the fix and passes after; record the base-failure evidence and never count a skipped test as behavior evidence."
+        )
+        lines.append(
+            "- Set acceptance[].method to test, manual or command; manual evidence must state steps and observed result."
         )
     else:
         lines.append(

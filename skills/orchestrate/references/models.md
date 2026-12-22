@@ -1,6 +1,6 @@
 # Models, tiers and variants
 
-Verified against the live catalog on 2026-12-20. Model IDs and variants drift.
+Verified against the live catalog on 2026-12-22. Model IDs and variants drift.
 Refresh if this file is older than 14 days, before a large task, or whenever a
 launch fails:
 
@@ -73,7 +73,9 @@ reviewer or critic (e.g. `deepseek-v4.1-flash#high` for high-risk units or hard
 diffs) only after the owner has explicitly said to use tier 2. If the only
 available verdict model is the implementer's family, report BLOCKED instead of
 running a non-independent review. Critic prefers a family unused by reviewers
-and a higher reasoning variant when the model has one. The agent defaults
+and a higher reasoning variant when the model has one. Role selection now picks
+variants by role: high for workers, reviewers and critics; low for explore and
+utility, falling back to the first listed variant. The agent defaults
 (`worker.md`, `reviewer.md`, `critic.md`, `utility.md`, `explore.md`) are
 fallbacks, not the policy; they must be tier 0/1 free models and
 `validate-models.py` rejects paid defaults.
@@ -118,14 +120,15 @@ also stay here):
 | `gemini-4-argon` | gemini | low, medium, high | 4.00 / 20.00 |
 | `glm-5.3` | glm | low, high, max | 1.40 / 4.40 |
 | `glm-5.4` | glm | low, high, max | 1.40 / 4.40 |
-| `glm-5.3-fast` | glm | none | 0.00 / 0.00 |
+| `glm-5.3-fast` | glm | low, high, max | 2.80 / 8.80 |
 | `glm-5.3-flash` | glm | low, high, max | 0.15 / 0.50 |
 | `gpt-5.6-luna` | gpt | none, low, medium, high, xhigh, max | 0.20 / 1.20 |
 | `gpt-6-luna` | gpt | none, low, medium, high, xhigh, max | 0.10 / 0.50 |
 | `grok-4.7` | grok | low, medium, high, xhigh | 2.00 / 6.00 |
 | `kimi-k3` | kimi | max | 3.00 / 15.00 |
 | `kimi-k3.1-pro` | kimi | low, high, max | 2.00 / 10.00 |
-| `kimi-k3.1-pro-fast` | kimi | none | 0.00 / 0.00 |
+| `kimi-k3.1-pro-fast` | kimi | low, high, max | 4.00 / 20.00 |
+| `kimi-k3.2-flash` | kimi | low, high, max | 0.30 / 1.20 |
 | `mimo-v2.6-pro` | mimo | none | 0.435 / 0.87 |
 | `muse-ember-1.1` | muse | minimal, low, medium, high, xhigh, max | 0.07 / 0.35 |
 | `deepseek-v4.1-flash-fast` | deepseek | low, high, max | 0.30 / 1.20 |
@@ -180,8 +183,9 @@ Free-tier models have shared quotas. Rules for the orchestrator:
 - On a 429/quota/usage-limit hit: record it (`task.py rate-limit`), switch the
   unit to its free twin, and treat the limited model as on cooldown for 10
   minutes. `watch.py` prints the cooldown expiry. The pipeline chooser reads
-  recent call errors and skips cooling families automatically; do not launch a
-  cooling model manually either.
+  recent call errors and the shared account ledger
+  (`/tmp/opencode/orchestrate/rate-limits.json`) and skips cooling families
+  automatically across tasks; do not launch a cooling model manually either.
 - A child that stops producing output with no error in its report is rate-limit
   suspect number one. Probe before stalling it:
   `supervise.py probe --task <slug> --unit <id> --record`.

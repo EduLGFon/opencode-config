@@ -5,13 +5,15 @@ from __future__ import annotations
 
 import json
 
-from task_base import ROLES, SEVERITIES, VERDICT_ROLES, now
-from task_models import cost_usd, model_tier
+from rate_limits import record_shared_rate_limit
+from task_base import RATE_RE, ROLES, SEVERITIES, VERDICT_ROLES, now
+from task_models import cost_usd, model_family, model_tier
 from task_storage import (
     append_event,
     ensure_dirs,
     load,
     reports_dir,
+    root_dir,
     save,
     task_dir,
 )
@@ -61,6 +63,8 @@ def add_call(
         "error": error,
     }
     manifest.setdefault("calls", []).append(call)
+    if error and RATE_RE.search(str(error)):
+        record_shared_rate_limit(root_dir(), model, model_family(model), str(error))
     manifest.setdefault("budget", {})["spent_usd"] = round(
         float(manifest.get("budget", {}).get("spent_usd", 0.0)) + call["cost_usd"], 6
     )

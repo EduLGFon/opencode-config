@@ -18,6 +18,10 @@ def _root() -> Path:
     return tasklib.ROOT
 
 
+def root_dir() -> Path:
+    return _root()
+
+
 def task_dir(slug: str) -> Path:
     if not SLUG_RE.match(slug):
         raise ValueError(f"invalid task slug: {slug!r}")

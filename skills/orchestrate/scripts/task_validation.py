@@ -241,6 +241,10 @@ def validate_report(report: dict) -> list[str]:
             errors.append("each acceptance item needs a criterion")
         elif not isinstance(item.get("pass"), bool):
             errors.append(f"acceptance item has no boolean pass: {item.get('criterion')!r}")
+        elif item.get("method") is not None and item.get("method") not in ("test", "manual", "command"):
+            errors.append(
+                f"acceptance item method must be test, manual or command: {item.get('method')!r}"
+            )
     findings = report.get("findings", [])
     for finding in findings if isinstance(findings, list) else []:
         if not isinstance(finding, dict):

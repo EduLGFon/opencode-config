@@ -15,12 +15,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import pipeline  # noqa: E402
+import rate_limits  # noqa: E402
 import supervision  # noqa: E402
 import tasklib  # noqa: E402
 
 SHA = "a" * 40
 SHA2 = "b" * 40
 MERGE = "c" * 40
+SHA3 = "d" * 40
 FENCE = chr(96) * 3
 
 
@@ -801,6 +803,88 @@ class PipelineTests(unittest.TestCase):
         implementer = pipeline.choose_implementer(manifest, unit)
         self.assertIsNotNone(implementer)
         self.assertNotEqual(pipeline.tasklib.model_family(implementer), "deepseek")
+
+    def test_shared_rate_limit_cooldown_skips_family_across_tasks(self) -> None:
+        rate_limits.record_shared_rate_limit(
+            tasklib.ROOT,
+            "opencode/mimo-v2.6-flash-free#default",
+            "mimo",
+            "Free usage limit reached. Connect a provider.",
+        )
+        manifest = tasklib.new_manifest(
+            "other", str(self.root / "repo"), "main", start_sha=SHA
+        )
+        self.assertIn("mimo", pipeline.cooling_families(manifest))
+        unit = tasklib.unit_template(
+            "u1",
+            "x",
+            ["src/x.py"],
+            model="opencode-go/beam-contributor#low",
+            implementer_family="beam",
+        )
+        reviewer = pipeline.choose_reviewer(manifest, unit, [])
+        self.assertIsNotNone(reviewer)
+        self.assertNotEqual(reviewer["family"], "mimo")
+
+    def test_persisted_review_round_cap_blocks_before_review(self) -> None:
+        self.make_manifest()
+        manifest = tasklib.load("demo")
+        unit = manifest["units"]["u1"]
+        unit["state"] = "review_ready"
+        unit["review_rounds"] = 3
+        unit["worker_sha"] = SHA
+        tasklib.save("demo", manifest)
+        api = ScriptedApi([], [])
+        result = self.build(api).run_unit("u1")
+        self.assertEqual(result["action"], "blocked", result)
+        self.assertIn("review round cap reached", result["error"])
+        self.assertEqual(api.launched_reviewers, 0)
+
+    def test_persisted_resume_cap_blocks_before_prompt(self) -> None:
+        self.make_manifest()
+        manifest = tasklib.load("demo")
+        unit = manifest["units"]["u1"]
+        unit["state"] = "changes_requested"
+        unit["session"] = "ses_worker"
+        unit["resume_calls"] = 2
+        tasklib.save("demo", manifest)
+        api = ScriptedApi([], [])
+        instance = self.build(api)
+        report = reviewer_report(
+            "FAIL",
+            findings=[
+                {"severity": "major", "file": "src/x.py", "line": 1, "message": "bug"}
+            ],
+        )
+        with self.assertRaises(pipeline.PipelineError) as raised:
+            instance.fix_worker("u1", report)
+        self.assertIn("resume cap reached", str(raised.exception))
+        self.assertEqual(api.prompts, [])
+
+    def test_repeated_findings_escalate_then_block(self) -> None:
+        self.make_manifest(critic="off")
+        finding = {
+            "severity": "major",
+            "file": "src/x.py",
+            "line": 1,
+            "message": "same bug",
+        }
+        api = ScriptedApi(
+            [worker_report(), worker_report(sha=SHA2), worker_report(sha=SHA3)],
+            [
+                reviewer_report("FAIL", findings=[finding]),
+                reviewer_report("FAIL", findings=[finding]),
+                reviewer_report("FAIL", findings=[finding]),
+            ],
+        )
+        result = self.build(api, max_rounds=6).run_unit("u1")
+        self.assertEqual(result["action"], "blocked", result)
+        self.assertIn("repeated identical review findings", result["error"])
+        self.assertEqual(api.launched_reviewers, 3)
+        manifest = tasklib.load("demo")
+        unit = manifest["units"]["u1"]
+        self.assertEqual(unit["repeat_failures"], 2)
+        self.assertEqual(unit["resume_calls"], 2)
 
     def test_critic_blocked_retries_next_family(self) -> None:
         self.make_manifest()

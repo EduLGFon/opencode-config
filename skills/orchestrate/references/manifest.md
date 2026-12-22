@@ -107,7 +107,7 @@ retroactively blocked. New manifests are v2 with `critic: advisory` by default.
 | `budget` | Optional USD ceiling. `spent_usd` is computed from recorded calls and model prices. |
 | `approvals` | Owner decisions with scope: tier 2/3, policy lift, force removal, non-git work. |
 | `contracts` | Shared files and their hashes at task start; a change stops affected units. |
-| `units` | One outcome, one worktree, one writer. `owned_paths` must not overlap. `session` holds the worker session ID. `reviewer_sessions`, `critic_sessions` and `pipeline_sessions` hold pipeline-created sessions so they stay supervisable. `stall_retries` and `stalls` record stall recovery attempts. |
+| `units` | One outcome, one worktree, one writer. `owned_paths` must not overlap. `session` holds the worker session ID. `reviewer_sessions`, `critic_sessions` and `pipeline_sessions` hold pipeline-created sessions so they stay supervisable. `stall_retries` and `stalls` record stall recovery attempts; `review_rounds`, `resume_calls`, `model_switches`, `repeat_failures` and `last_failed_findings` persist caps and loop detection across restarts. |
 | `rebased_sha`, `revert_sha` | Pipeline integration trace: the rebased tip merged, and the revert commit when a post-merge smoke failed. |
 | `target.final_sha` | The target tip after the last merge or revert. |
 | `calls` | Every model invocation or resume, free or paid, with outcome and tokens. Outcomes include `DONE`, `BLOCKED`, `NO-OP`, `PASS`, `FAIL`, `error`, `interrupted`, `flaky`, `stalled`. Every rate-limit error must be recorded (via `report`, `task.py call --error` or `task.py rate-limit`) or cooldowns go blind. |

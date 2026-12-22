@@ -56,6 +56,12 @@ Before merging, verify again that `git -C <wt> rev-parse HEAD` still equals the
 reviewed SHA. A commit after the review makes the review stale: re-review or
 discard. Never merge a SHA the reviewer did not see.
 
+`gate.py unit` also enforces `commit_hygiene` (no merge commits in unit history,
+global author/committer identity, no per-repo identity override) and
+`report_coverage` (worker and current reviewer PASS report files match the diff,
+reviewer commands exit 0, reviewer acceptance covers every unit acceptance
+criterion).
+
 ## 3. Diff scope
 
 ```text
@@ -125,7 +131,9 @@ The reviewer must:
 - risk units (security, persistent-data, public-api) run the full build, format in
   check mode, lint/analyze and full test suite
 - treat a behavior change without a new test or explicit manual acceptance
-  evidence as a major finding
+  evidence as a major finding; for bug fixes verify the regression test would fail
+  without the fix, and never accept a skipped test as behavior evidence; require
+  `acceptance[].method` with concrete manual steps when no test covers a behavior
 - report only defects that survive falsification: state the concrete failure and
   consequence, and try to disprove each candidate against guards, call sites and
   the unchanged side of changed interfaces
@@ -195,6 +203,8 @@ critic.
 
 - [ ] `gate.py unit` PASS (mechanical checks below)
 - [ ] worker contract verified before review: clean tree, HEAD = reported SHA, new SHA after fixes
+- [ ] commit hygiene: global identity, no merge commits, no per-repo identity override
+- [ ] report coverage: worker/reviewer files match diff, reviewer commands green, acceptance criteria covered
 - [ ] worker reported DONE, with structured JSON evidence, HEAD SHA and clean status
 - [ ] no empty diff; NO-OP units are discarded, not merged
 - [ ] `git status --porcelain` empty

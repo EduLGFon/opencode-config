@@ -13,6 +13,7 @@ gates, and the merge.
 Follow `docs/PRINCIPLES.md` and `AGENTS.md` or `docs/AGENTS.md` when present.
 Load these from this skill's directory
 (`~/.config/opencode/skills/orchestrate/`): `references/models.md` at preflight,
+`references/quest-spec.md` when writing quest specs,
 `references/briefs.md` when launching, `references/verification.md` at G2,
 `references/integration.md` at G3/G4, `references/escalation.md` on failure,
 `references/manifest.md` for task state, `references/reports.md` for the
@@ -43,7 +44,7 @@ The helpers in `scripts/` enforce the gates instead of relying on memory:
 
 | Tool | Use |
 | --- | --- |
-| `task.py` | Create/update the manifest, ingest structured reports, status |
+| `task.py` | Create/update the manifest, ingest structured reports, status and role metrics |
 | `watch.py` | Stall, rate-limit and budget detector; run at the start of every turn |
 | `preflight.py` | G0 environment, catalog, concurrent-orchestrator and overlap checks |
 | `gate.py` | G2 unit gate, G3 premerge checks, G4 task-done gate |
@@ -70,7 +71,7 @@ Investigate (delegate to `explore`) → plan → design contracts → implement
 | --- | --- |
 | G0 Preflight | repo root, shared state inspected, commands copied, model catalog valid, model policy recorded, manifest created, preflight green, non-git decision |
 | G1 Ready | manifest unit with worktree, branch, base SHA, depends-on, owned paths, contracts, resource isolation and acceptance; generated brief |
-| G2 Done | DONE (not BLOCKED or NO-OP), clean tree, HEAD = reviewed SHA, scoped diff, no secrets, build/lint/test pass, reviewer PASS, critic PASS when `policy.critic` is `required`, `gate.py unit` PASS |
+| G2 Done | DONE (not BLOCKED or NO-OP), clean tree, HEAD = reviewed SHA, scoped diff, no secrets, commit hygiene, report coverage, build/lint/test pass, reviewer PASS, critic PASS when `policy.critic` is `required`, `gate.py unit` PASS |
 | G3 Merged | `gate.py premerge` PASS, serial lock, rebase → range-diff → merge → smoke on a clean target, exact SHA, target green |
 | G4 Task done | every unit merged/blocked/no-op/discarded with a reason, target green, worktrees cleaned, critic PASS recorded when required |
 

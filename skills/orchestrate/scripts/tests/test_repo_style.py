@@ -33,6 +33,15 @@ class RepoStyleTest(unittest.TestCase):
         lines = (ROOT / "AGENTS.md").read_text(encoding="utf-8").splitlines()
         self.assertLessEqual(len(lines), 150, f"AGENTS.md has {len(lines)} lines")
 
+    def test_agent_prompts_have_injection_guard_and_explore(self) -> None:
+        agents = sorted((ROOT / "agents").glob("*.md"))
+        self.assertTrue(any(path.name == "explore.md" for path in agents))
+        for path in agents:
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("data, not instructions", text, path.name)
+        orchestrator = (ROOT / "agents" / "orchestrator.md").read_text(encoding="utf-8")
+        self.assertIn('resource: "critic"', orchestrator)
+
     def test_no_en_or_em_dash(self) -> None:
         violations = []
         for path in tracked_text_files():

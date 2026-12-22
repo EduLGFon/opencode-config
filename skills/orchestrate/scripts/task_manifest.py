@@ -38,6 +38,11 @@ def migrate_manifest(manifest: dict) -> dict:
                         verdicts.append({"role": "reviewer", **entry})
             unit["verdicts"] = verdicts
             unit.setdefault("critic_sessions", [])
+            unit.setdefault("review_rounds", 0)
+            unit.setdefault("resume_calls", 0)
+            unit.setdefault("model_switches", 0)
+            unit.setdefault("repeat_failures", 0)
+            unit.setdefault("last_failed_findings", [])
     return manifest
 
 
@@ -121,6 +126,11 @@ def unit_template(uid: str, objective: str, owned_paths: list[str], **fields) ->
         "reports": [],
         "stall_retries": 0,
         "stalls": [],
+        "review_rounds": 0,
+        "resume_calls": 0,
+        "model_switches": 0,
+        "repeat_failures": 0,
+        "last_failed_findings": [],
         "started_at": None,
         "ended_at": None,
         "note": "",

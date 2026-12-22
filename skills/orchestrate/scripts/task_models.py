@@ -146,15 +146,38 @@ def model_ref(base: str, variant: str | None = None) -> str:
     return f"{provider}/{base}{suffix}"
 
 
+ROLE_VARIANT_PREFERENCE = {
+    "worker": ("high", "medium", "low"),
+    "reviewer": ("high", "medium", "low"),
+    "critic": ("high", "xhigh", "max", "medium", "low"),
+    "explore": ("low", "minimal", "medium"),
+    "utility": ("low", "minimal", "medium"),
+}
+
+
+def preferred_variant(variants: list[str], role: str | None) -> str:
+    if not variants:
+        return "none"
+    for candidate in ROLE_VARIANT_PREFERENCE.get(role or "reviewer", ()):
+        if candidate in variants:
+            return candidate
+    if "low" in variants:
+        return "low"
+    return variants[0]
+
+
 def reviewer_candidates(
     implementer_family: str | None,
     policy: str,
     exclude_families: list[str] | None = None,
+    *,
+    role: str = "reviewer",
 ) -> list[dict]:
-    """Independent reviewer models in policy order.
+    """Independent verdict/action models in policy order.
 
     default: tier 0 then tier 1. tier2-only: tier 2 only. Never tier 3.
-    Prefers the lowest adequate variant (low, else the first listed).
+    Variants are selected by role: high for workers/reviewers/critics, low for
+    explore/utility, with the first listed variant as fallback.
     """
     allowed = {2} if policy == "tier2-only" else {0, 1}
     skip = set(exclude_families or [])
@@ -167,7 +190,7 @@ def reviewer_candidates(
         if entry["tier"] not in allowed or entry["family"] in skip:
             continue
         variants = entry["variants"]
-        variant = "low" if "low" in variants else (variants[0] if variants else "none")
+        variant = preferred_variant(variants, role)
         candidates.append(
             {
                 "model": model_ref(base, variant),

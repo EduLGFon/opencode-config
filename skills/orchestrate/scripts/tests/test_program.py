@@ -91,7 +91,7 @@ class ProgramTest(unittest.TestCase):
         tasklib.ROOT = self.old_root
         self.temp.cleanup()
 
-    def add_plan(self, qid: str, owned: str = "src/a.py", **behavior) -> None:
+    def write_plan_file(self, qid: str, owned: str = "src/a.py") -> str:
         plan_path = self.plans / f"{qid}.plan.json"
         plan_path.write_text(
             json.dumps(
@@ -110,6 +110,26 @@ class ProgramTest(unittest.TestCase):
                 }
             )
         )
+        return str(plan_path)
+
+    def write_spec_file(self, qid: str, sections: dict[str, str] | None = None) -> str:
+        values = sections or {
+            "Objective": "implement the quest",
+            "Constraints": "keep compatibility",
+            "Non-goals": "no unrelated refactors",
+            "Acceptance": "true",
+            "Contracts": "none",
+            "Risks": "none",
+        }
+        text = f"# Quest spec: {qid}\n\n" + "\n\n".join(
+            f"## {name}\n{body}" for name, body in values.items()
+        )
+        path = self.root / f"{qid}.spec.md"
+        path.write_text(text + "\n")
+        return str(path)
+
+    def add_plan(self, qid: str, owned: str = "src/a.py", **behavior) -> None:
+        plan_path = self.write_plan_file(qid, owned)
         (self.plans / f"{qid}.behavior.json").write_text(json.dumps(behavior))
         programlib.add_quest("demo", qid, str(plan_path), objective=f"objective {qid}")
 
@@ -152,6 +172,21 @@ class ProgramTest(unittest.TestCase):
         self.assertEqual(status["state"], "done")
         summary = programlib.status_summary_lines(status)
         self.assertIn("q2 done", summary[2])
+
+    def test_required_critic_program_requires_valid_quest_spec(self) -> None:
+        programlib.init_program("demo", str(self.repo), "main", critic="required")
+        plan = self.write_plan_file("q1")
+        with self.assertRaises(ValueError) as missing:
+            programlib.add_quest("demo", "q1", plan, objective="q1")
+        self.assertIn("quest spec is required", str(missing.exception))
+        invalid = self.root / "invalid.spec.md"
+        invalid.write_text("# Quest spec\n\n## Objective\nDo it.\n")
+        with self.assertRaises(ValueError) as bad:
+            programlib.add_quest("demo", "q1", plan, spec_path=str(invalid), objective="q1")
+        self.assertIn("invalid quest spec", str(bad.exception))
+        valid = self.write_spec_file("q1")
+        quest = programlib.add_quest("demo", "q1", plan, spec_path=valid, objective="q1")
+        self.assertEqual(quest["spec"], str(Path(valid).resolve()))
 
     def test_blocked_quest_stops_program_and_writes_stop_card(self) -> None:
         programlib.init_program("demo", str(self.repo), "main")

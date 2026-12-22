@@ -37,6 +37,7 @@ from pipeline_support import (
     approved_tier,
     blocking_findings,
     check_budget,
+    blocking_finding_keys,
     check_launch,
     check_model_policy,
     choose_critic,
@@ -118,14 +119,32 @@ class Pipeline(LifecycleMixin, SessionSupervisionMixin, RolesMixin, FixMixin):
 
     # --------------------------------------------------------------------- unit
 
+    def note_review_failure(self, uid: str, report: dict) -> None:
+        manifest = self.store.load()
+        unit = manifest["units"][uid]
+        keys = blocking_finding_keys(report)
+        previous = [str(item) for item in (unit.get("last_failed_findings") or [])]
+        repeated = sorted(set(keys) & set(previous)) if keys and previous else []
+        repeat = int(unit.get("repeat_failures") or 0) + 1 if repeated else 0
+
+        def record(manifest_mut: dict) -> None:
+            row = manifest_mut["units"][uid]
+            row["last_failed_findings"] = keys
+            row["repeat_failures"] = repeat
+
+        self.store.update(record)
+        if repeat >= 2:
+            raise PipelineError(
+                "repeated identical review findings; blocking unit: " + "; ".join(repeated[:3])
+            )
+        if repeat >= 1:
+            self.event(uid, "repeat_failure", issues=repeated)
+
     def drive_reviews(
         self,
         uid: str,
         *,
         report: dict | None = None,
-        resumed: int = 0,
-        switched: int = 0,
-        rounds: int = 0,
         exclude: list[str] | None = None,
     ) -> dict:
         def fixed() -> None:
@@ -144,9 +163,11 @@ class Pipeline(LifecycleMixin, SessionSupervisionMixin, RolesMixin, FixMixin):
 
         exclude = list(exclude or [])
         critic_exclude: list[str] = []
+        rounds = int(self.store.load()["units"][uid].get("review_rounds") or 0)
         if report is not None:
+            self.note_review_failure(uid, report)
             previous_sha = self.store.load()["units"][uid].get("worker_sha")
-            resumed, switched = self.fix_worker(uid, report, resumed, switched)
+            self.fix_worker(uid, report)
             fixed()
             self.ensure_worker_contract(uid, previous_sha=previous_sha)
         else:
@@ -162,14 +183,16 @@ class Pipeline(LifecycleMixin, SessionSupervisionMixin, RolesMixin, FixMixin):
             if not reviews_done:
                 review = self.review(uid, exclude)
                 rounds += 1
+                self.store.update(
+                    lambda m: m["units"][uid].update({"review_rounds": rounds})
+                )
                 if review["action"] == "fix":
                     exclude = review.get("exclude", exclude)
                     if rounds >= self.max_rounds:
                         break
+                    self.note_review_failure(uid, review["report"])
                     previous_sha = self.store.load()["units"][uid].get("worker_sha")
-                    resumed, switched = self.fix_worker(
-                        uid, review["report"], resumed, switched
-                    )
+                    self.fix_worker(uid, review["report"])
                     fixed()
                     self.ensure_worker_contract(uid, previous_sha=previous_sha)
                     continue
@@ -182,10 +205,9 @@ class Pipeline(LifecycleMixin, SessionSupervisionMixin, RolesMixin, FixMixin):
                     critic_exclude = critique.get("exclude", critic_exclude)
                     if rounds >= self.max_rounds:
                         break
+                    self.note_review_failure(uid, critique["report"])
                     previous_sha = self.store.load()["units"][uid].get("worker_sha")
-                    resumed, switched = self.fix_worker(
-                        uid, critique["report"], resumed, switched
-                    )
+                    self.fix_worker(uid, critique["report"])
                     fixed()
                     self.ensure_worker_contract(uid, previous_sha=previous_sha)
                     continue

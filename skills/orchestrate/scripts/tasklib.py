@@ -56,6 +56,8 @@ from task_models import (
 )
 from task_reports import add_call, ingest_report, latest_reports
 from task_status import (
+    aggregate_role_metrics,
+    format_role_metrics,
     format_status,
     format_usage,
     owner_check,

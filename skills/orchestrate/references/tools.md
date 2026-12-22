@@ -61,6 +61,7 @@ task.py call --task SLUG --role ROLE --tier 0-3 --outcome OUTCOME \
 task.py rate-limit --task SLUG --unit U --error TEXT [--model M] [--tier N] [--role R] [--session SES]
 task.py report --task SLUG --file REPORT.json
 task.py status --task SLUG [--json]
+task.py metrics [--task SLUG] [--json]
 task.py usage --task SLUG [--json]
 task.py check --task SLUG
 task.py approve --task SLUG --scope TEXT [--note TEXT]
@@ -76,6 +77,8 @@ task.py path --task SLUG
 - `status` shows units, elapsed time, review and critic progress and spend;
   `--json` includes `roles` metrics for reviewer/critic rounds, findings and
   novel versus duplicate critic findings.
+- `metrics` aggregates role and per-model metrics across all tasks under the
+  orchestrate root, or for one `--task`.
 - `usage` aggregates real tokens and cost per unit, role and model. The pipeline
   fills `tokens_in`/`tokens_out` from the server session; manual launches can
   still pass `--tokens-in`/`--tokens-out` to `task.py call`.
@@ -87,6 +90,7 @@ task.py path --task SLUG
 ```text
 program.py init --program P --repo PATH --ref REF [--policy default|tier2-only] [--critic required|advisory|off] [--budget USD] [--start-sha SHA]
 program.py add-quest --program P --id Q --plan PATH [--spec PATH] [--objective TEXT] [--depends-on Q]
+# --spec is required when policy.critic is required; validated against references/quest-spec.md
 program.py status --program P [--summary|--json]
 program.py next --program P [--json]
 program.py run --program P [--resume] [--continue-independent] [--max-concurrency N] [--cleanup] [--summary|--json]
@@ -271,7 +275,10 @@ gate.py owner --task SLUG [--json]
 
 `unit` checks: manifest validity, unit state, worker DONE and reviewer PASS,
 critic PASS when `policy.critic` is `required` (with report evidence and no
-blocker/major), SHA pinning (every revision is format-validated before a git call,
+blocker/major; advisory critic reports validated structurally with warnings),
+commit hygiene (global identity, no merge commits, no per-repo override),
+report coverage (worker/reviewer files match diff, reviewer commands green,
+acceptance criteria covered), SHA pinning (every revision is format-validated before a git call,
 so option-like values are rejected), clean worktree, diff scope, empty diff,
 secret paths and added-line tokens (redacted), independent reviewer families,
 reviewer severity, command exit codes and acceptance evidence, tier2-only model

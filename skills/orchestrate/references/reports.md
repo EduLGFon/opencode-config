@@ -41,7 +41,7 @@ block. Do not split it across blocks and do not wrap it in another object.
 | `sha` | HEAD SHA or null | reviewed SHA or null | null |
 | `files` | yes | yes | yes |
 | `commands` | at least 1, each with integer `exit` | reviewer at least 1; critic optional | optional |
-| `acceptance` | at least 1, each with boolean `pass` | reviewer at least 1; critic optional | optional |
+| `acceptance` | at least 1, each with boolean `pass` and optional `method` (`test`, `manual`, `command`) | reviewer at least 1; critic optional | optional |
 | `findings` | optional | required list | optional |
 | `family` | optional | yes, verdict role's model family | optional |
 | `usage` | optional | optional | optional |
@@ -52,7 +52,8 @@ carry `file` and `line` when possible. Critic findings may add an optional
 `category` (objective, design, scope, risk, evidence, maintainability). A PASS
 requires zero blockers and zero majors. Reviewer and critic FAIL require at least
 one blocker or major. A DONE requires every command to exit 0 and every
-acceptance item to pass.
+acceptance item to pass. Manual evidence uses `method: "manual"` with concrete
+steps and observed result; a skipped test is not behavior evidence.
 
 ### Status semantics
 
@@ -113,7 +114,8 @@ counts toward a PASS. Critic verdicts also require the reviewed SHA and role
 `critic`; both verdict roles are stored together in `unit.verdicts`. Each verdict
 stores compact `findings` and `finding_counts`; `task.py status --json` includes
 `roles` metrics with per-role calls/outcomes, findings by severity and category,
-first PASS round, and critic novel versus duplicate findings.
+first PASS round, and critic novel versus duplicate findings; `task.py metrics`
+aggregates roles and models across tasks.
 
 ## Independence
 

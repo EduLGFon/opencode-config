@@ -8,6 +8,7 @@ and pipeline behind a supervisor process that owns a lease and heartbeat.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import agentapi
@@ -115,6 +116,44 @@ def init_program(
     return program
 
 
+QUEST_SPEC_SECTIONS = (
+    "objective",
+    "constraints",
+    "non goals",
+    "acceptance",
+    "contracts",
+    "risks",
+)
+
+
+def validate_quest_spec(path: str | Path) -> list[str]:
+    """Validate a structured quest spec template file."""
+    spec_path = Path(path).expanduser()
+    if not spec_path.is_file():
+        return [f"quest spec missing: {spec_path}"]
+    try:
+        text = spec_path.read_text()
+    except OSError as error:
+        return [f"cannot read quest spec: {error}"]
+    sections: dict[str, list[str]] = {}
+    current: str | None = None
+    for line in text.splitlines():
+        match = re.match(r"^##\s+(.+?)\s*$", line)
+        if match:
+            current = re.sub(r"[^a-z0-9]+", " ", match.group(1).lower()).strip()
+            sections[current] = []
+        elif current is not None:
+            sections[current].append(line)
+    problems: list[str] = []
+    for required in QUEST_SPEC_SECTIONS:
+        match_key = next((key for key in sections if required in key), None)
+        if match_key is None:
+            problems.append(f"missing section: ## {required.title()}")
+        elif not "\n".join(sections[match_key]).strip():
+            problems.append(f"empty section: ## {match_key.title()}")
+    return problems
+
+
 def add_quest(
     slug: str,
     qid: str,
@@ -146,6 +185,13 @@ def add_quest(
     if any(quest.get("task") == task_slug for quest in program.get("quests", [])):
         raise ValueError(f"task slug already used by another quest: {task_slug}")
     spec_file = str(Path(spec_path).expanduser().resolve()) if spec_path else ""
+    critic_mode = (program.get("policy") or {}).get("critic", "advisory")
+    if spec_file:
+        problems = validate_quest_spec(spec_file)
+        if problems:
+            raise ValueError("invalid quest spec: " + "; ".join(problems))
+    elif critic_mode in ("required", "auto"):
+        raise ValueError("quest spec is required when policy.critic is required")
     quest = {
         "id": qid,
         "task": task_slug,

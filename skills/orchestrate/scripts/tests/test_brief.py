@@ -113,6 +113,8 @@ class BriefTestCase(unittest.TestCase):
         self.assertIn("Context: checkout module lives in src/checkout", text)
         self.assertIn("Commit all intended files", text)
         self.assertIn("map every behavior change", text)
+        self.assertIn("fails before the fix", text)
+        self.assertIn("acceptance[].method", text)
         self.assertIn("Report only observed results", text)
         self.assertIn("- npm test -- checkout must exit 0.", text)
         # forbidden actions
@@ -172,6 +174,8 @@ class BriefTestCase(unittest.TestCase):
         self.assertIn("Account for every changed file", text)
         self.assertIn("One complete pass", text)
         self.assertIn("FAIL report needs at least one blocker or major", text)
+        self.assertIn("skipped test is not behavior evidence", text)
+        self.assertIn("acceptance[].method", text)
         self.assertIn("two reviewers from two distinct families other than the implementer's", text)
         self.assertIn('"role": "reviewer"', text)
         self.assertIn('"status": "PASS | FAIL | BLOCKED"', text)

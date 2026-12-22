@@ -11,11 +11,6 @@ from pathlib import Path, PurePosixPath
 
 import tasklib
 
-import sys
-from pathlib import Path, PurePosixPath
-
-import tasklib
-
 LOCK_DIR = Path("/tmp/opencode/orchestrate")
 SECRET_ALLOW = {".env.example", ".env.sample", ".env.template"}
 SECRET_PATH_PATTERNS = (
@@ -239,6 +234,31 @@ def verdict_summary(unit: dict, role: str = "reviewer") -> tuple[list[str], list
         if family not in families:
             families.append(str(family))
     return families, same, stale
+
+
+def normalize_criterion(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", str(value or "").lower()).strip()
+
+
+def criterion_covered(criterion: str, items: list) -> bool:
+    target = normalize_criterion(criterion)
+    if not target:
+        return True
+    target_tokens = set(target.split())
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        candidate = normalize_criterion(
+            str(item.get("criterion") or "") + " " + str(item.get("evidence") or "")
+        )
+        if not candidate:
+            continue
+        if target in candidate or candidate in target:
+            return True
+        candidate_tokens = set(candidate.split())
+        if target_tokens and len(target_tokens & candidate_tokens) / len(target_tokens) >= 0.6:
+            return True
+    return False
 
 
 def verdict_report_problems(

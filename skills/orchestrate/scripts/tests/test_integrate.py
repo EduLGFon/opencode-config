@@ -139,6 +139,21 @@ class IntegrateTests(unittest.TestCase):
         self.assertEqual(manifest["units"]["u1"]["state"], "blocked")
         self.assertIn("reverted", manifest["units"]["u1"]["note"])
 
+    def test_flaky_smoke_retries_once_and_merges(self) -> None:
+        task, _worktree, _reviewed = self.make_unit(
+            acceptance=[
+                "if [ \"$(git rev-parse --abbrev-ref HEAD)\" = \"main\" ] && [ ! -f smoke-flag ]; "
+                "then touch smoke-flag; exit 1; fi"
+            ]
+        )
+        result = self.integrator(task).run()
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(result["merged"], result)
+        row = result["smoke_rows"][0]
+        self.assertTrue(row.get("flaky"))
+        self.assertEqual(row.get("attempts"), 2)
+        self.assertEqual(row.get("first_exit"), 1)
+
     def test_patches_equal(self) -> None:
         self.assertTrue(
             integrate.patches_equal("1: abc1234 = 1: def5678 change")

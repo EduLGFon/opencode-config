@@ -21,6 +21,7 @@ import json
 import sys
 from datetime import datetime, timezone
 
+import rate_limits
 import tasklib
 
 
@@ -194,6 +195,11 @@ def evaluate(
     cooldowns = {
         row["model"]: row for row in tasklib.rate_cooldowns(manifest, rate_window, at=at)
     }
+    shared_cooldowns = {
+        row["model"]: row
+        for row in rate_limits.shared_rate_rows(tasklib.ROOT, at=at)
+        if row.get("cooling")
+    }
     if rate_total >= RATE_ATTENTION:
         checks.append(
             check(
@@ -275,7 +281,9 @@ def evaluate(
     if rate_total >= RATE_ATTENTION:
         for entry in data["rate_limits"]:
             text = tasklib.suggest_fallback(entry["model"], data["policy"])
-            cooling = cooldowns.get(entry["model"])
+            cooling = cooldowns.get(entry["model"]) or shared_cooldowns.get(
+                tasklib.model_base(entry["model"])
+            )
             if cooling and cooling.get("cooling"):
                 text += f" Treat {entry['model']} as on cooldown: do not launch it until {cooling['cooldown_until']}."
             suggestions.append(text)

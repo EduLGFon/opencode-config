@@ -37,17 +37,24 @@ class GateTests(unittest.TestCase):
         self.root = Path(tempfile.mkdtemp(prefix="gate-", dir="/tmp/opencode"))
         self.state = self.root / "state"
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.old_git_config_global = os.environ.get("GIT_CONFIG_GLOBAL")
+        self.git_config = self.root / "gitconfig"
+        self.git_config.write_text("[user]\n\tname = Test User\n\temail = test@example.com\n")
+        os.environ["GIT_CONFIG_GLOBAL"] = str(self.git_config)
+        self.addCleanup(self.restore_git_config_global)
         self.repo = self.root / "repo"
         self.repo.mkdir()
         self.assertEqual(run(["git", "init", "-b", "main", str(self.repo)]).returncode, 0)
-        self.assertEqual(git(self.repo, "config", "user.name", "Test User").returncode, 0)
-        self.assertEqual(
-            git(self.repo, "config", "user.email", "test@example.com").returncode, 0
-        )
         (self.repo / "README.md").write_text("base\n")
         git(self.repo, "add", "-A")
         self.assertEqual(git(self.repo, "commit", "-m", "base").returncode, 0)
         self.base = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+
+    def restore_git_config_global(self) -> None:
+        if self.old_git_config_global is None:
+            os.environ.pop("GIT_CONFIG_GLOBAL", None)
+        else:
+            os.environ["GIT_CONFIG_GLOBAL"] = self.old_git_config_global
 
     def add_worktree(self, name: str = "wt") -> Path:
         wt = self.root / name
@@ -87,17 +94,23 @@ class GateTests(unittest.TestCase):
         acceptance_pass: bool = True,
         slug: str = "demo",
         critic_family: str | None = None,
+        files: list[str] | None = None,
+        acceptance: list[str] | None = None,
     ) -> list[str]:
         reports = self.report_dir(slug)
+        report_files = list(files) if files is not None else ["src/feature.py"]
+        acceptance_items = list(acceptance) if acceptance is not None else ["feature works"]
         worker = {
             "version": 1,
             "unit": "u1",
             "role": "worker",
             "status": "DONE",
             "sha": head,
-            "files": ["src/feature.py"],
+            "files": report_files,
             "commands": [{"cmd": "python3 -m pytest", "exit": worker_exit}],
-            "acceptance": [{"criterion": "feature works", "pass": acceptance_pass}],
+            "acceptance": [
+                {"criterion": item, "pass": acceptance_pass} for item in acceptance_items
+            ],
             "findings": [],
             "usage": {"tokens_in": 10, "tokens_out": 5},
             "model": "opencode/deepseek-v4.1-flash-free#max",
@@ -115,9 +128,11 @@ class GateTests(unittest.TestCase):
                 "status": "PASS",
                 "sha": head,
                 "family": family,
-                "files": [],
+                "files": report_files,
                 "commands": [{"cmd": "python3 -m pytest", "exit": 0}],
-                "acceptance": [{"criterion": "reviewed", "pass": True}],
+                "acceptance": [
+                    {"criterion": item, "pass": True} for item in acceptance_items
+                ],
                 "findings": findings or [],
                 "usage": {"tokens_in": 10, "tokens_out": 5},
                 "model": "opencode/beam-free#max",
@@ -169,11 +184,19 @@ class GateTests(unittest.TestCase):
         write_reports: bool = True,
         critic: str = "off",
         critic_family: str | None = "muse",
+        acceptance: list[str] | None = None,
     ) -> dict:
         slug = "demo"
         reviewed = head if reviewed is None else reviewed
         worker = reviewed if worker is None else worker
+        unit_acceptance = list(acceptance) if acceptance is not None else ["feature works"]
         manifest = tasklib.new_manifest(slug, str(self.repo), "main", policy=policy, critic=critic)
+        diff_base = base if base and tasklib.SHA_RE.match(str(base)) else self.base
+        diff = git(
+            wt, "-c", "core.quotepath=off", "diff", "--name-only", f"{diff_base}..{reviewed}"
+        )
+        changed = [line for line in diff.stdout.splitlines() if line.strip()] if diff.returncode == 0 else []
+        report_files = changed or ["src/feature.py"]
         reports: list[str] = []
         if write_reports:
             reports = self.write_reports(
@@ -182,7 +205,9 @@ class GateTests(unittest.TestCase):
                 findings=findings,
                 worker_exit=worker_exit,
                 acceptance_pass=acceptance_pass,
-                critic_family=critic_family if critic == "required" else None,
+                critic_family=critic_family if critic in ("required", "advisory") else None,
+                files=report_files,
+                acceptance=unit_acceptance,
             )
         unit = tasklib.unit_template(
             "u1",
@@ -196,6 +221,7 @@ class GateTests(unittest.TestCase):
             worktree=str(wt),
             branch="orch/demo/u1-20261117-1700",
             base_sha=base or self.base,
+            acceptance=unit_acceptance,
             worker_sha=worker,
             reviewed_sha=reviewed,
             reports=reports,
@@ -313,6 +339,82 @@ class GateTests(unittest.TestCase):
                 self.assertIn("invalid", sha_pin["detail"])
                 self.assertFalse(pwn.exists())
                 self.assertEqual(list(pwn.parent.glob(pwn.name + "*")), [])
+
+    def test_report_coverage_rejects_file_and_acceptance_gaps(self) -> None:
+        wt = self.add_worktree()
+        head = self.commit(wt, "src/feature.py", "x = 1\n")
+        self.build_task(wt, head, acceptance=["feature works", "lint clean"])
+        reviewer_path = self.state / "demo" / "reports" / "u1-reviewer-0.json"
+        report = json.loads(reviewer_path.read_text())
+        report["acceptance"] = [{"criterion": "feature works", "pass": True}]
+        reviewer_path.write_text(json.dumps(report))
+        worker_path = self.state / "demo" / "reports" / "u1-worker.json"
+        worker = json.loads(worker_path.read_text())
+        worker["files"] = []
+        worker_path.write_text(json.dumps(worker))
+        proc, payload = self.unit_gate()
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        coverage = self.check(payload, "report_coverage")
+        self.assertFalse(coverage["pass"])
+        self.assertIn("worker report missing changed files", coverage["detail"])
+        self.assertIn("acceptance does not cover unit criterion: lint clean", coverage["detail"])
+
+    def test_report_coverage_rejects_failed_reviewer_command(self) -> None:
+        wt = self.add_worktree()
+        head = self.commit(wt, "src/feature.py", "x = 1\n")
+        self.build_task(wt, head)
+        reviewer_path = self.state / "demo" / "reports" / "u1-reviewer-0.json"
+        report = json.loads(reviewer_path.read_text())
+        report["commands"] = [{"cmd": "python3 -m pytest", "exit": 1}]
+        reviewer_path.write_text(json.dumps(report))
+        proc, payload = self.unit_gate()
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        coverage = self.check(payload, "report_coverage")
+        self.assertFalse(coverage["pass"])
+        self.assertIn("reviewer command failed", coverage["detail"])
+
+    def test_advisory_critic_malformed_report_warns_without_blocking(self) -> None:
+        wt = self.add_worktree()
+        head = self.commit(wt, "src/feature.py", "x = 1\n")
+        self.build_task(wt, head, critic="advisory", critic_family="muse")
+        critic_path = self.state / "demo" / "reports" / "u1-critic.json"
+        critic = json.loads(critic_path.read_text())
+        critic["family"] = ""
+        critic_path.write_text(json.dumps(critic))
+        proc, payload = self.unit_gate()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        check = self.check(payload, "critic_verdicts")
+        self.assertTrue(check["pass"])
+        self.assertIn("warning:", check["detail"])
+
+    def test_commit_hygiene_rejects_identity_override(self) -> None:
+        wt = self.add_worktree()
+        self.commit(wt, "src/feature.py", "x = 1\n")
+        self.assertEqual(git(wt, "config", "user.name", "Other User").returncode, 0)
+        head = self.commit(wt, "src/feature.py", "x = 2\n")
+        self.build_task(wt, head)
+        proc, payload = self.unit_gate()
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        check = self.check(payload, "commit_hygiene")
+        self.assertFalse(check["pass"])
+        self.assertIn("override", check["detail"])
+
+    def test_commit_hygiene_rejects_merge_commit(self) -> None:
+        wt = self.add_worktree()
+        branch = git(wt, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        self.assertEqual(git(wt, "checkout", "-b", "side").returncode, 0)
+        self.commit(wt, "src/side.py", "s = 1\n")
+        self.assertEqual(git(wt, "checkout", branch).returncode, 0)
+        self.commit(wt, "src/feature.py", "x = 1\n")
+        merge = git(wt, "merge", "--no-ff", "-m", "merge side", "side")
+        self.assertEqual(merge.returncode, 0, merge.stderr)
+        head = git(wt, "rev-parse", "HEAD").stdout.strip()
+        self.build_task(wt, head)
+        proc, payload = self.unit_gate()
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        check = self.check(payload, "commit_hygiene")
+        self.assertFalse(check["pass"])
+        self.assertIn("merge commit", check["detail"])
 
     def test_malformed_units_list_returns_clean_failure(self) -> None:
         manifest = tasklib.new_manifest("demo", str(self.repo), "main")

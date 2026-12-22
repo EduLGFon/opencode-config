@@ -243,6 +243,26 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_metrics(args: argparse.Namespace) -> int:
+    if args.task:
+        manifests = [load(args.task)]
+    else:
+        manifests = []
+        root = tasklib.ROOT
+        if root.is_dir():
+            for path in sorted(root.glob("*/task.json")):
+                try:
+                    manifests.append(tasklib.load(path.parent.name))
+                except (OSError, ValueError, json.JSONDecodeError):
+                    continue
+    data = tasklib.aggregate_role_metrics(manifests)
+    if args.json:
+        dump(data)
+    else:
+        print(tasklib.format_role_metrics(data))
+    return 0
+
+
 def cmd_usage(args: argparse.Namespace) -> int:
     manifest = load(args.task)
     data = tasklib.usage_summary(manifest)
@@ -404,6 +424,11 @@ def build_parser() -> argparse.ArgumentParser:
     group.add_argument("--file")
     group.add_argument("--json")
     report.set_defaults(func=cmd_report)
+
+    metrics = sub.add_parser("metrics", help="aggregate role metrics across tasks")
+    metrics.add_argument("--task")
+    metrics.add_argument("--json", action="store_true")
+    metrics.set_defaults(func=cmd_metrics)
 
     status = sub.add_parser("status", help="show unit, rate-limit and budget status")
     status.add_argument("--task", required=True)
