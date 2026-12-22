@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 AGENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
-SUBDIRS = ("agents", "claims", "proposals", "cursors")
+SUBDIRS = ("agents", "claims", "proposals", "cursors", "wakes")
 MESSAGE_LIMIT = 32768
 
 

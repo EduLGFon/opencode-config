@@ -42,6 +42,19 @@ Active sessions need no manual registration to be discovered:
 - Each model request costs one short Python `brief` call. Outside a git
   repository without `COORD_DIR`, `brief` prints nothing and hooks stay idle.
 
+## Push wake
+
+Every mailbox write goes through `coord.py`, so plugin tools and CLI sends both
+push a wake prompt to peer OpenCode sessions via `opencode api post
+/api/session/<id>/prompt` with delivery `queue`. Direct sends wake the
+recipient, broadcasts wake live peer sessions except the sender, proposals wake
+other live participants, and a vote that closes a proposal wakes the proposer.
+Only `ses_...` session ids are woken; non-session ids and wake errors are
+non-fatal and context injection remains the fallback. Refs are deduped and
+message wakes respect a read-aware 5s cooldown in `<coord>/wakes/`. The wake
+prompt tells the peer to read the mailbox, follow the coordinate skill, act only
+if needed, and not reply just to acknowledge. Set `COORD_NO_WAKE=1` to disable.
+
 ## Write guard
 
 `tool.execute.before` checks `edit` and `write` calls for sessions that called

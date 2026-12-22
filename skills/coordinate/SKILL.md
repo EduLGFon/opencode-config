@@ -29,17 +29,21 @@ plugin is enabled, prefer its `coord_*` tools; they bind the calling session id.
    Shared surfaces (public API, schema, `AGENTS.md`, `DECISIONS.md`) need a claim
    plus a proposal. Never edit a path held by another active claim.
 3. **Talk.** `coord_send` to a peer session id or `all`, with the decision you
-   need and why. Check `coord_inbox` at turn boundaries: before claiming paths,
-   before merging, and when resumed on long work. Messages are advisory; durable
-   shared facts belong in claims, proposals and decisions.
+   need and why. Sending wakes a live OpenCode session recipient with a short
+   mailbox prompt (best effort, queued); `all` wakes live peers. Check
+   `coord_inbox` at turn boundaries: before claiming paths, before merging, and
+   when resumed on long work. When a mailbox wake starts your turn, read the
+   inbox, act or reply only if needed, and never send acknowledgements. Messages
+   are advisory; durable shared facts belong in claims, proposals and decisions.
 4. **Agree.** `coord_propose` for shared choices: yes/no, or two or more named
    options, quorum (default 1) and deadline (default 300s). `coord_vote` with
    `approve`, `object`, `abstain`, an option, or `abstain`. All participants
    voting with quorum met resolves early; otherwise resolution happens at the
    deadline on the next read or vote. Options need a strict leader; yes/no blocks
-   on any objection; unmet quorum expires. Approved proposals append to the
-   decision log; explicit tiebreaks use `coord.py record`. Read recent decisions
-   before acting.
+   on any objection; unmet quorum expires. Proposing wakes other live
+   participants, and a vote that resolves the proposal wakes the proposer.
+   Approved proposals append to the decision log; explicit tiebreaks use
+   `coord.py record`. Read recent decisions before acting.
 5. **Hand off.** Merge only after rebasing on the target; release claims
    (`coord_release`) and tell peers the commit SHA and outcome. `coord.py leave`
    releases all claims and removes presence when the session is done.

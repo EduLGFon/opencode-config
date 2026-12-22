@@ -43,7 +43,10 @@ log [--limit N] [--topic T] [--json]
 ```
 
 - `send` appends to `log.jsonl`; omit `--body` to read the body from stdin.
-  Messages cap at 32768 chars. `all` is a broadcast.
+  Messages cap at 32768 chars. `all` is a broadcast. A direct send wakes the
+  recipient when it is an OpenCode session id (`ses_...`); `all` wakes live
+  session agents in the repo except the sender. Non-session ids and wake
+  failures are non-fatal; the message stays in the log.
 - `inbox` returns unread messages addressed to the agent or `all`, excluding
   its own messages, and advances `cursors/<id>.json` unless `--peek`. `--limit`
   leaves the remaining messages unread for the next call.
@@ -99,8 +102,29 @@ decisions [--limit N] [--json]
   `d-...` and set `decision_id`; repeated evaluation never duplicates it.
   Blocked and expired proposals record status and resolution without a
   decision entry.
+- `propose` wakes the other live participants (session ids only). A `vote` that
+  closes the proposal wakes the proposer when the voter differs.
 - `record` appends a manual decision (owner tiebreak, external choice) with an
   optional commit `--ref` or topic. `decisions` lists the append-only log.
+
+## Wake-ups
+
+`send`, `propose` and resolving `vote` push a short prompt into peer OpenCode
+sessions via `opencode api post /api/session/<id>/prompt` with delivery
+`queue`, so an idle peer starts a turn and a busy peer is triggered after its
+current work. The wake prompt labels mailbox content as data, points to
+`coord_inbox` / `coord_proposals` / `coord_vote`, and forbids bare
+acknowledgements. Wake is best effort; failures are non-fatal and the next
+injected context or inbox read still delivers the state.
+
+- Only agent ids matching `ses_[A-Za-z0-9]+` are woken; custom ids are skipped.
+- `wakes/<target>.json` stores the last wake ref, time, cursor and result.
+  A duplicate ref is skipped; an unread message wake within the cooldown
+  (default 5s) is skipped while the target has not advanced its cursor, and
+  allowed again once the target reads or the cooldown passes.
+- Environment: `COORD_NO_WAKE=1` disables push wake; `COORD_WAKE_COOLDOWN`
+  seconds (default 5), `COORD_WAKE_TIMEOUT` seconds (default 15),
+  `COORD_WAKE_DELIVERY` `queue` (default) or `steer`.
 
 ## Snapshot, brief and guard
 

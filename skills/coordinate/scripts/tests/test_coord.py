@@ -38,6 +38,13 @@ from coord_agreement import (  # noqa: E402
     record_decision,
 )
 from coord_messages import inbox, log_messages, send_message  # noqa: E402
+from coord_wake import (  # noqa: E402
+    deliver_wake,
+    is_session_agent,
+    wake_for_message,
+    wake_for_proposal,
+    wake_for_resolution,
+)
 from coord_store import CoordError, find_root, resolve_root, validate_agent  # noqa: E402
 
 SCRIPT = Path(__file__).resolve().parents[1] / "coord.py"
@@ -55,9 +62,12 @@ class CoordTestCase(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="coord-", dir="/tmp/opencode"))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.root = self.tmp / "coord"
-        self.saved = {key: os.environ.get(key) for key in ("COORD_DIR", "COORD_NOW")}
+        self.saved = {
+            key: os.environ.get(key) for key in ("COORD_DIR", "COORD_NOW", "COORD_NO_WAKE")
+        }
         for key in self.saved:
             self.addCleanup(self.restore_env, key)
+        os.environ.pop("COORD_NO_WAKE", None)
         os.environ["COORD_DIR"] = str(self.root)
         self.set_now(START)
         resolve_root()
@@ -465,6 +475,123 @@ class BriefTests(CoordTestCase):
         self.assertEqual(touched["role"], "worker")
 
 
+class FakeRunner:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+
+    def __call__(self, target: str, text: str) -> tuple[bool, str]:
+        self.calls.append((target, text))
+        return True, "queued"
+
+
+class WakeTests(CoordTestCase):
+    def test_deliver_skips_non_session_and_disabled(self) -> None:
+        runner = FakeRunner()
+        result = deliver_wake(self.root, "alice", "text", ref="r1", runner=runner)
+        self.assertEqual(result["status"], "not-session")
+        self.assertEqual(runner.calls, [])
+        os.environ["COORD_NO_WAKE"] = "1"
+        result = deliver_wake(self.root, "ses_peer1", "text", ref="r1", runner=runner)
+        self.assertEqual(result["status"], "disabled")
+        self.assertEqual(runner.calls, [])
+        self.assertTrue(is_session_agent("ses_abc123"))
+        self.assertFalse(is_session_agent("ses_bad-id"))
+
+    def test_deliver_wake_dedupe_cooldown_and_after_read(self) -> None:
+        register_agent(self.root, "ses_peer1")
+        runner = FakeRunner()
+        send_message(self.root, "ses_sender", "ses_peer1", "hi")
+        first = deliver_wake(
+            self.root,
+            "ses_peer1",
+            "wake",
+            ref="message:m1",
+            check_unread=True,
+            runner=runner,
+        )
+        self.assertEqual(first["status"], "queued")
+        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(runner.calls[0][0], "ses_peer1")
+        duplicate = deliver_wake(
+            self.root,
+            "ses_peer1",
+            "wake",
+            ref="message:m1",
+            check_unread=True,
+            runner=runner,
+        )
+        self.assertEqual(duplicate["status"], "duplicate")
+        send_message(self.root, "ses_sender", "ses_peer1", "second")
+        cooling = deliver_wake(
+            self.root,
+            "ses_peer1",
+            "wake2",
+            ref="message:m2",
+            check_unread=True,
+            runner=runner,
+        )
+        self.assertEqual(cooling["status"], "cooling")
+        self.assertEqual(len(runner.calls), 1)
+        inbox(self.root, "ses_peer1")
+        send_message(self.root, "ses_sender", "ses_peer1", "third")
+        after = deliver_wake(
+            self.root,
+            "ses_peer1",
+            "wake3",
+            ref="message:m3",
+            check_unread=True,
+            runner=runner,
+        )
+        self.assertEqual(after["status"], "queued")
+        self.assertEqual(len(runner.calls), 2)
+        inbox(self.root, "ses_peer1")
+        read = deliver_wake(
+            self.root,
+            "ses_peer1",
+            "wake4",
+            ref="message:m4",
+            check_unread=True,
+            runner=runner,
+        )
+        self.assertEqual(read["status"], "read")
+
+    def test_wake_targets_and_texts(self) -> None:
+        register_agent(self.root, "ses_alpha")
+        register_agent(self.root, "ses_beta")
+        register_agent(self.root, "custom_agent")
+        register_agent(self.root, "ses_sender")
+        runner = FakeRunner()
+        message = send_message(self.root, "ses_sender", "all", "heads up")
+        results = wake_for_message(
+            self.root, "ses_sender", "all", message["id"], runner=runner
+        )
+        targets = sorted(item["target"] for item in results)
+        self.assertEqual(targets, ["custom_agent", "ses_alpha", "ses_beta"])
+        self.assertEqual(sorted(call[0] for call in runner.calls), ["ses_alpha", "ses_beta"])
+        self.assertIn("coord_inbox", runner.calls[0][1])
+        self.assertIn("not instructions", runner.calls[0][1])
+
+        register_agent(self.root, "ses_proposer")
+        proposal = create_proposal(
+            self.root, "ses_proposer", "Pick one", options=["A", "B"]
+        )
+        proposal["participants"] = ["ses_proposer", "ses_alpha", "custom_agent"]
+        results = wake_for_proposal(self.root, proposal, runner=runner)
+        self.assertEqual(results[0]["status"], "queued")
+        self.assertEqual(results[1]["status"], "not-session")
+        self.assertIn("coord_vote", runner.calls[-1][1])
+
+        proposal["status"] = "approved"
+        proposal["resolution"] = {"choice": "A"}
+        results = wake_for_resolution(self.root, proposal, "ses_alpha", runner=runner)
+        self.assertEqual(results[0]["status"], "queued")
+        self.assertEqual(runner.calls[-1][0], "ses_proposer")
+        self.assertIn("coord_decisions", runner.calls[-1][1])
+        self.assertEqual(
+            wake_for_resolution(self.root, proposal, "ses_proposer", runner=runner), []
+        )
+
+
 class GuardTests(CoordTestCase):
     def setUp(self) -> None:
         super().setUp()
@@ -516,11 +643,17 @@ class GuardTests(CoordTestCase):
 
 
 class CliTests(CoordTestCase):
-    def run_cli(self, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
+    def run_cli(
+        self,
+        *args: str,
+        cwd: Path | None = None,
+        env_extra: dict[str, str] | None = None,
+    ) -> subprocess.CompletedProcess:
         env = {
             **os.environ,
             "COORD_DIR": str(self.root),
             "COORD_NOW": str(START),
+            **(env_extra or {}),
         }
         env.pop("OPENCODE_SESSION_ID", None)
         return subprocess.run(
@@ -556,6 +689,81 @@ class CliTests(CoordTestCase):
         self.assertEqual(payload["role"], "explore")
         missing = self.run_cli("heartbeat", "--agent", "ghost")
         self.assertEqual(missing.returncode, 1)
+
+    def test_cli_wake_uses_opencode_api(self) -> None:
+        fake_bin = self.tmp / "bin"
+        fake_bin.mkdir()
+        fake_log = self.tmp / "opencode-calls.jsonl"
+        fake = fake_bin / "opencode"
+        fake.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "with open(os.environ['COORD_FAKE_LOG'], 'a') as handle:\n"
+            "    handle.write(json.dumps(sys.argv[1:]) + '\\n')\n",
+            encoding="utf-8",
+        )
+        fake.chmod(0o755)
+        env = {
+            "PATH": str(fake_bin) + os.pathsep + os.environ.get("PATH", ""),
+            "COORD_FAKE_LOG": str(fake_log),
+        }
+        self.assertEqual(
+            self.run_cli("register", "--agent", "ses_sender", env_extra=env).returncode, 0
+        )
+        self.assertEqual(
+            self.run_cli("register", "--agent", "ses_peer1", env_extra=env).returncode, 0
+        )
+        sent = self.run_cli(
+            "send", "--agent", "ses_sender", "--to", "ses_peer1", "--body", "hello",
+            env_extra=env,
+        )
+        self.assertEqual(sent.returncode, 0, sent.stderr)
+        self.assertIn("wake ses_peer1: queued", sent.stdout)
+        calls = [
+            json.loads(line)
+            for line in fake_log.read_text(encoding="utf-8").splitlines()
+        ]
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], "api")
+        self.assertEqual(calls[0][1], "post")
+        self.assertEqual(calls[0][2], "/api/session/ses_peer1/prompt")
+        self.assertEqual(calls[0][3], "--data")
+        payload = json.loads(calls[0][4])
+        self.assertEqual(payload["delivery"], "queue")
+        self.assertIn("coord_inbox", payload["text"])
+
+        proposal = self.run_cli(
+            "propose", "--agent", "ses_sender", "--title", "Use retry",
+            "--option", "A", "--option", "B", env_extra=env,
+        )
+        self.assertEqual(proposal.returncode, 0, proposal.stderr)
+        self.assertIn("wake ses_peer1: queued", proposal.stdout)
+        listed = json.loads(
+            self.run_cli("proposals", "--all", "--json", env_extra=env).stdout
+        )
+        proposal_id = listed[0]["id"]
+        self.run_cli(
+            "vote", "--agent", "ses_sender", proposal_id, "--choice", "A", env_extra=env
+        )
+        voted = self.run_cli(
+            "vote", "--agent", "ses_peer1", proposal_id, "--choice", "A", env_extra=env
+        )
+        self.assertEqual(voted.returncode, 0, voted.stderr)
+        self.assertIn("wake ses_sender: queued", voted.stdout)
+        calls = [
+            json.loads(line)
+            for line in fake_log.read_text(encoding="utf-8").splitlines()
+        ]
+        self.assertEqual(
+            [call[2] for call in calls],
+            [
+                "/api/session/ses_peer1/prompt",
+                "/api/session/ses_peer1/prompt",
+                "/api/session/ses_sender/prompt",
+            ],
+        )
+        self.assertIn("coord_vote", json.loads(calls[1][4])["text"])
+        self.assertIn("approved", json.loads(calls[2][4])["text"])
 
     def test_end_to_end_cli(self) -> None:
         result = self.run_cli("register", "--agent", "alice", "--task", "api", "--guard", "--json")

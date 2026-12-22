@@ -36,7 +36,7 @@ git add -A && git commit -m "..." && git push
 - `commands/` - slash commands.
 - `skills/orchestrate/` - orchestration skill: deterministic pipeline (`pipeline.py`), ordered quest runner (`program.py`), supervisor/watchdog for stalled sessions and scripts, systemd user unit (`systemd/`), role specs, one-shot integration (`integrate.py`) and tests.
 - `skills/coordinate/` - file mailbox skill for peer agents/orchestrators: presence, messages, TTL path claims, proposals/votes, decision log (`scripts/coord.py`, `references/`, tests). State lives under `<git-common-dir>/coord/`, never in git history.
-- `plugins/coordinate/` - OpenCode tools wrapping the mailbox, automatic guard-off presence, context injection of peers/messages/claims/proposals, and an opt-in write guard for registered sessions.
+- `plugins/coordinate/` - OpenCode tools wrapping the mailbox, automatic guard-off presence, context injection of peers/messages/claims/proposals, push wake of peer sessions, and an opt-in write guard for registered sessions.
 - `plugins/orchestrate-supervisor/` - live supervision tools (status, probe, orphans, cancel).
 - `DECISIONS.md` - accepted architecture decisions.
 - `opencode.jsonc` - non-secret OpenCode settings.

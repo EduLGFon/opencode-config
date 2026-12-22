@@ -45,6 +45,7 @@ from coord_agreement import (
     record_decision,
 )
 from coord_messages import inbox, log_messages, send_message
+from coord_wake import wake_for_message, wake_for_proposal, wake_for_resolution
 from coord_store import (
     CoordError,
     find_root,
@@ -84,6 +85,17 @@ def table(headers: list[str], rows: list[list[Any]]) -> str:
     for row in cells:
         lines.append(TAB.join(cell.ljust(widths[i]) for i, cell in enumerate(row)).rstrip())
     return "\n".join(lines)
+
+
+def print_wakes(wakes: list[dict[str, Any]]) -> None:
+    for item in wakes:
+        status = item.get("status")
+        if status in ("not-session", "disabled"):
+            continue
+        line = f"wake {item.get('target')}: {status}"
+        if status == "failed" and item.get("detail"):
+            line += f" ({item['detail']})"
+        print(line)
 
 
 def pick_agent(args: argparse.Namespace) -> str:
@@ -311,10 +323,16 @@ def cmd_send(args: argparse.Namespace) -> int:
         topic=args.topic,
         reply_to=args.reply_to,
     )
+    # Wake is best effort: the message is already stored, so wake errors never fail send.
+    try:
+        wakes = wake_for_message(root, record["from"], record["to"], record["id"])
+    except (CoordError, OSError) as error:
+        wakes = [{"target": record["to"], "status": "failed", "detail": str(error)[:300]}]
     if args.json:
         emit_json(record)
     else:
         print(f"sent {record['id']} to {record['to']}")
+        print_wakes(wakes)
     return 0
 
 
@@ -393,6 +411,10 @@ def cmd_propose(args: argparse.Namespace) -> int:
         quorum=args.quorum,
         deadline_s=args.deadline,
     )
+    try:
+        wakes = wake_for_proposal(root, record)
+    except (CoordError, OSError) as error:
+        wakes = [{"target": record["id"], "status": "failed", "detail": str(error)[:300]}]
     if args.json:
         emit_json(record)
     else:
@@ -401,6 +423,7 @@ def cmd_propose(args: argparse.Namespace) -> int:
             f"(deadline in {record['deadline_s']}s, quorum {record['quorum']}, "
             f"participants {', '.join(record['participants'])})"
         )
+        print_wakes(wakes)
     return 0
 
 
@@ -414,6 +437,12 @@ def cmd_vote(args: argparse.Namespace) -> int:
         args.choice,
         reason=args.reason,
     )
+    wakes: list[dict[str, Any]] = []
+    if proposal.get("status") != "open":
+        try:
+            wakes = wake_for_resolution(root, proposal, agent)
+        except (CoordError, OSError) as error:
+            wakes = [{"target": proposal.get("from"), "status": "failed", "detail": str(error)[:300]}]
     if args.json:
         emit_json(proposal)
     else:
@@ -424,6 +453,7 @@ def cmd_vote(args: argparse.Namespace) -> int:
         else:
             line += f" (deadline {duration(int(proposal.get('deadline', 0)) - now())})"
         print(line)
+        print_wakes(wakes)
     return 0
 
 

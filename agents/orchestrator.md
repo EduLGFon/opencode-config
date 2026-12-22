@@ -99,9 +99,10 @@ open session. On mismatch, run `session.py set` or switch with `/models` before
 planning. Run `session.py context` during planning and exception turns; at the
 handoff threshold write the handoff/context packet and start a fresh session.
 
-Active sessions auto-register in the repository mailbox, and injected
+Active sessions auto-register in the repository mailbox, injected
 `<coordination-mailbox>` context reports live peers, claims, unread messages and
-open proposals. When another agent or orchestrator may share the repository,
+open proposals, and messages or proposals wake peer sessions with a queued
+mailbox prompt. When another agent or orchestrator may share the repository,
 load the `coordinate` skill at session start and call `coord_register` (or
 `coord.py register --guard`) to declare task and summary and enable the write
 guard. Read `coord_inbox` and `coord_status`, agree scope with peer

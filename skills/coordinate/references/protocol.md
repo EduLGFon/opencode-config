@@ -11,6 +11,7 @@
   claims/<claim_id>.json TTL leases over repo-relative path patterns
   proposals/<id>.json    proposal, participants, votes, deadline, status, resolution
   decisions.jsonl        append-only accepted decisions (proposal and manual)
+  wakes/<target>.json    last push-wake ref, time, cursor and result per session
 ```
 
 Every mutation and read runs under an exclusive `flock` on `.lock`; JSON files
@@ -84,6 +85,33 @@ release as soon as the work merges or is abandoned.
 - Manual decisions from `record` (owner tiebreak, external constraint) append
   to the same log. Agents treat the latest decisions as authoritative and open a
   new proposal rather than silently changing an accepted decision.
+
+## Push wake
+
+Mailbox events can start a peer model turn without user prompting. After a
+successful `send`, `propose` or resolving `vote`, the CLI invokes
+`opencode api post /api/session/<id>/prompt` with a short coordination prompt
+and delivery `queue` (waits for the peer's current work, then delivers; starts
+an idle session). The prompt carries only the event type, sender id, proposal id
+or title, and a no-ack instruction; message bodies are not copied into the wake
+prompt. The peer reads content through `coord_inbox` and the injected context
+block.
+
+Targets: direct `send` wakes the recipient; `all` wakes live session agents in
+the repo except the sender; `propose` wakes other live participants; a `vote`
+that closes a proposal wakes the proposer. Only `ses_[A-Za-z0-9]+` ids are
+eligible; non-session agents and failed API calls are skipped silently. Wake is
+best effort and never blocks delivery: the message, proposal or decision is
+already written before the wake is attempted, and context injection plus
+`coord_inbox` remain the fallback.
+
+Dedupe and cooldown live in `wakes/<target>.json`. Re-waking the same ref is
+skipped. For message wakes, if the target has not advanced its cursor past the
+previous wake and the cooldown (default 5s) has not elapsed, the new wake is
+skipped because the queued prompt will read all unread messages; once the target
+reads, a new message wakes again immediately. Wake prompts explicitly forbid
+bare acknowledgements so triggered turns do not ping-pong. Disable all push
+wakes with `COORD_NO_WAKE=1`.
 
 ## Write guard
 
