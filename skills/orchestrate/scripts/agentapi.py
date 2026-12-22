@@ -21,6 +21,7 @@ import tasklib
 
 
 DEFAULT_TIMEOUT = 30
+MAX_EVENT_LINE_BYTES = 256_000
 
 
 class ApiError(RuntimeError):
@@ -191,6 +192,10 @@ class AgentApi:
                             return
                         raise ApiError("event stream ended before the session went idle")
                     buffer += chunk
+                    if len(buffer) > MAX_EVENT_LINE_BYTES and b"\n" not in buffer:
+                        raise ApiError(
+                            f"event stream line exceeded {MAX_EVENT_LINE_BYTES} bytes"
+                        )
             finally:
                 selector.close()
         finally:

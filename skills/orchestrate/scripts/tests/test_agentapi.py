@@ -161,6 +161,17 @@ esac"""
         self.fake(body)
         agentapi.AgentApi(timeout=5).wait_event("ses_x", timeout=0.3)
 
+    def test_wait_event_rejects_unbounded_line_buffer(self) -> None:
+        body = '''case "$*" in
+  *"/api/session/active"*) echo '{"data":{"ses_x":{}}}' ;;
+  *"/api/event"*) exec python3 -c 'import sys,time; sys.stdout.write("a"*300000); sys.stdout.flush(); time.sleep(5)' ;;
+  *) echo '{}' ;;
+esac'''
+        self.fake(body)
+        with self.assertRaises(agentapi.ApiError) as caught:
+            agentapi.AgentApi(timeout=5).wait_event("ses_x", timeout=2)
+        self.assertIn("exceeded", str(caught.exception))
+
     def test_wait_event_times_out_instead_of_blocking(self) -> None:
         body = """case "$*" in
   *"/api/session/active"*) echo '{"data":{"ses_x":{}}}' ;;

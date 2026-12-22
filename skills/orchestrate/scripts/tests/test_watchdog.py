@@ -227,6 +227,23 @@ class WatchdogTests(unittest.TestCase):
         self.assertIn("watchdog reaped stale", manifest["units"]["u1"]["note"])
         self.assertFalse(store.path_for("ses_dead").exists())
 
+    def test_manifest_ignores_historical_pipeline_session(self) -> None:
+        self.make_task("plain", started_at=OLD)
+        manifest = tasklib.load("plain")
+        manifest["units"]["u1"]["pipeline_sessions"] = ["ses_worker", "ses_old"]
+        tasklib.save("plain", manifest)
+        self.api.live = {"ses_old"}
+        result = watchdog.scan(
+            self.root,
+            now=NOW,
+            stale_seconds=60,
+            alive_fn=lambda pid: False,
+            kill_fn=self.kill_fn,
+            api_factory=lambda: self.api,
+        )
+        self.assertEqual(result["actions"], [])
+        self.assertEqual(tasklib.load("plain")["units"]["u1"]["state"], "running")
+
     def test_manifest_liveness_failure_fails_closed(self) -> None:
         class BrokenApi(FakeApi):
             def active_sessions(self) -> dict:
@@ -300,6 +317,38 @@ class WatchdogTests(unittest.TestCase):
         )
         self.assertEqual(result["actions"][0]["action"], "stop_failed")
         self.assertEqual(tasklib.load("plain")["units"]["u1"]["state"], "running")
+
+    def test_failed_session_lease_stop_keeps_lease_for_retry(self) -> None:
+        class FailingStopApi(FakeApi):
+            def interrupt(self, session: str) -> None:
+                raise RuntimeError("interrupt refused")
+
+            def cancel_session_jobs(self, session: str) -> list[str]:
+                raise RuntimeError("cancel refused")
+
+        self.make_task("plain")
+        store = supervision.LeaseStore(tasklib.task_dir("plain") / "leases")
+        store.write(
+            "ses_dead",
+            {
+                "kind": "session",
+                "task": "plain",
+                "session": "ses_dead",
+                "owner_pid": 999999,
+                "heartbeat_at": OLD,
+                "state": "active",
+            },
+        )
+        result = watchdog.scan(
+            self.root,
+            now=NOW,
+            stale_seconds=60,
+            alive_fn=lambda pid: False,
+            kill_fn=self.kill_fn,
+            api_factory=lambda: FailingStopApi(),
+        )
+        self.assertEqual(result["actions"][0]["action"], "stop_failed")
+        self.assertTrue(store.path_for("ses_dead").exists())
 
     def test_stale_manifest_live_session_without_lease_is_stopped_and_blocked(self) -> None:
         self.make_program()

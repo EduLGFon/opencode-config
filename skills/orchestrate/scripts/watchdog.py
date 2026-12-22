@@ -50,12 +50,14 @@ def manifest_paths(root: Path) -> list[Path]:
 def _unit_sessions(manifest: dict, uid: str, unit: dict) -> list[str]:
     sessions: list[str] = []
     candidates = [unit.get("session")]
-    candidates.extend(unit.get("reviewer_sessions") or [])
-    candidates.extend(unit.get("critic_sessions") or [])
-    candidates.extend(unit.get("pipeline_sessions") or [])
-    for call in manifest.get("calls") or []:
-        if isinstance(call, dict) and call.get("unit") == uid:
-            candidates.append(call.get("session"))
+    for key in ("reviewer_sessions", "critic_sessions"):
+        values = unit.get(key) or []
+        if isinstance(values, list) and values:
+            candidates.append(values[-1])
+    if not unit.get("session"):
+        pipeline = unit.get("pipeline_sessions") or []
+        if isinstance(pipeline, list) and pipeline:
+            candidates.append(pipeline[-1])
     for session in candidates:
         if isinstance(session, str) and session and session not in sessions:
             sessions.append(session)
@@ -448,10 +450,11 @@ def scan(
         else:
             reward["action"] = "ignored_unknown_kind"
         actions.append(reward)
-        try:
-            path.unlink()
-        except FileNotFoundError:
-            pass
+        if reward.get("action") not in ("stop_failed", "failed"):
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
         _record_event(root_path, {"type": "reap", **reward})
     manifest_actions, manifest_skipped, manifest_api = _scan_manifests(
         root_path,

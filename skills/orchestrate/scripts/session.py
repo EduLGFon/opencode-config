@@ -11,7 +11,7 @@ Usage:
     session.py set --model provider/model#variant
     session.py context [--warn-tokens N] [--handoff-tokens N] [--limit-tokens N] [--json]
 
-Context exit codes: 0 ok, 1 warn, 2 handoff, 3 limit; usage or API errors return 2.
+Context exit codes: 0 ok, 1 warn, 2 handoff, 3 limit, 4 usage or API error.
 """
 
 from __future__ import annotations
@@ -227,7 +227,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     except (agentapi.ApiError, OSError, ValueError) as error:
         print(f"ERROR: {error}", file=sys.stderr)
-        return 2
+        return 4 if args.command in ("context", "budget") else 2
 
 
 if __name__ == "__main__":

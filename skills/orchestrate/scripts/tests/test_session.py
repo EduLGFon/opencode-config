@@ -106,6 +106,15 @@ class SessionModelTest(unittest.TestCase):
         self.assertEqual(payload["level"], "limit")
         self.assertEqual(payload["session"], "ses_x")
 
+        class BrokenApi:
+            def session(self, session_id):
+                raise ValueError("bad token shape")
+
+        with contextlib.redirect_stderr(io.StringIO()):
+            session.agentapi.AgentApi = lambda: BrokenApi()
+            code = session.main(["context", "--session", "ses_x"])
+        self.assertEqual(code, 4)
+
     @staticmethod
     def _restore(value: str | None) -> None:
         if value is None:

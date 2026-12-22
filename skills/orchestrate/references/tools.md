@@ -45,8 +45,8 @@ exits 1 on a mismatch; `set` applies the configured model.
 `context` reports the planning/exception session context budget (defaults: warn
 120000, handoff 180000, limit 300000) from server session tokens. If the API only
 exposes cumulative tokens it labels the readout as approximate. Exit codes: 0 ok,
-1 warn, 2 handoff, 3 limit. Write the handoff and start a fresh session at the
-handoff threshold.
+1 warn, 2 handoff, 3 limit, 4 context usage/API error. Write the handoff and start
+a fresh session at the handoff threshold.
 
 ## `task.py` - manifest, reports
 
