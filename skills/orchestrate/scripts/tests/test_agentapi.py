@@ -152,6 +152,15 @@ esac"""
         self.fake(body)
         agentapi.AgentApi(timeout=5).wait_event("ses_x")
 
+    def test_wait_event_handles_coalesced_idle_lines(self) -> None:
+        body = """case "$*" in
+  *"/api/session/active"*) echo '{"data":{"ses_x":{}}}' ;;
+  *"/api/event"*) printf 'data: {"type":"session.idle","data":{"sessionID":"other"}}\\ndata: {"type":"session.idle","data":{"sessionID":"ses_x"}}\\n'; exec sleep 5 ;;
+  *) echo '{}' ;;
+esac"""
+        self.fake(body)
+        agentapi.AgentApi(timeout=5).wait_event("ses_x", timeout=0.3)
+
     def test_wait_event_times_out_instead_of_blocking(self) -> None:
         body = """case "$*" in
   *"/api/session/active"*) echo '{"data":{"ses_x":{}}}' ;;

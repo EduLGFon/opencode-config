@@ -197,6 +197,110 @@ class WatchdogTests(unittest.TestCase):
         self.assertEqual(self.killed, [])
         self.assertTrue(store.path_for("stale").exists())
 
+    def test_stale_session_lease_blocks_its_unit(self) -> None:
+        self.make_task("plain", started_at=OLD)
+        store = supervision.LeaseStore(tasklib.task_dir("plain") / "leases")
+        store.write(
+            "ses_dead",
+            {
+                "kind": "session",
+                "task": "plain",
+                "unit": "u1",
+                "session": "ses_dead",
+                "owner_pid": 999999,
+                "heartbeat_at": OLD,
+                "state": "active",
+            },
+        )
+        self.api.live = {"ses_dead"}
+        result = watchdog.scan(
+            self.root,
+            now=NOW,
+            stale_seconds=60,
+            alive_fn=lambda pid: False,
+            kill_fn=self.kill_fn,
+            api_factory=lambda: self.api,
+        )
+        self.assertEqual(result["actions"][0]["action"], "stopped_session")
+        manifest = tasklib.load("plain")
+        self.assertEqual(manifest["units"]["u1"]["state"], "blocked")
+        self.assertIn("watchdog reaped stale", manifest["units"]["u1"]["note"])
+        self.assertFalse(store.path_for("ses_dead").exists())
+
+    def test_manifest_liveness_failure_fails_closed(self) -> None:
+        class BrokenApi(FakeApi):
+            def active_sessions(self) -> dict:
+                raise RuntimeError("api unavailable")
+
+        self.make_task("plain", started_at=OLD)
+        api = BrokenApi()
+        result = watchdog.scan(
+            self.root,
+            now=NOW,
+            stale_seconds=60,
+            alive_fn=lambda pid: False,
+            kill_fn=self.kill_fn,
+            api_factory=lambda: api,
+        )
+        self.assertEqual(result["actions"], [])
+        self.assertTrue(
+            any(item.get("reason") == "session live check unavailable" for item in result["skipped"])
+        )
+        self.assertEqual(tasklib.load("plain")["units"]["u1"]["state"], "running")
+
+    def test_fresh_session_lease_covers_recorded_session(self) -> None:
+        self.make_task("plain", started_at=OLD)
+        store = supervision.LeaseStore(tasklib.task_dir("plain") / "leases")
+        store.write(
+            "ses_fresh",
+            {
+                "kind": "session",
+                "task": "plain",
+                "unit": "u1",
+                "session": "ses_worker",
+                "owner_pid": 1234,
+                "heartbeat_at": "2026-01-02T00:59:30Z",
+                "state": "active",
+            },
+        )
+        self.api.live = {"ses_worker"}
+        result = watchdog.scan(
+            self.root,
+            now=NOW,
+            stale_seconds=60,
+            alive_fn=lambda pid: True,
+            kill_fn=self.kill_fn,
+            api_factory=lambda: self.api,
+        )
+        self.assertEqual(result["actions"], [])
+        self.assertEqual(self.api.interrupted, [])
+        self.assertEqual(tasklib.load("plain")["units"]["u1"]["state"], "running")
+
+    def test_manifest_stop_failure_leaves_unit_active(self) -> None:
+        class FailingStopApi(FakeApi):
+            def __init__(self) -> None:
+                super().__init__()
+                self.live = {"ses_worker"}
+
+            def interrupt(self, session: str) -> None:
+                raise RuntimeError("interrupt refused")
+
+            def cancel_session_jobs(self, session: str) -> list[str]:
+                raise RuntimeError("cancel refused")
+
+        self.make_task("plain", started_at=OLD)
+        api = FailingStopApi()
+        result = watchdog.scan(
+            self.root,
+            now=NOW,
+            stale_seconds=60,
+            alive_fn=lambda pid: False,
+            kill_fn=self.kill_fn,
+            api_factory=lambda: api,
+        )
+        self.assertEqual(result["actions"][0]["action"], "stop_failed")
+        self.assertEqual(tasklib.load("plain")["units"]["u1"]["state"], "running")
+
     def test_stale_manifest_live_session_without_lease_is_stopped_and_blocked(self) -> None:
         self.make_program()
         self.make_task("demo-q1", started_at=OLD)

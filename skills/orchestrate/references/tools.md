@@ -34,6 +34,9 @@ session.py set --model provider/model#variant
 session.py context [--warn-tokens N] [--handoff-tokens N] [--limit-tokens N] [--json]
 ```
 
+`context` and its `budget` alias accept `--warn`/`--handoff`/`--limit` as short
+forms of the threshold flags.
+
 A session keeps the model and variant it started with. Editing an agent file does
 not retune an open session, so a stale session can run at a higher effort than the
 config says. `check` compares the current session with the agent frontmatter and

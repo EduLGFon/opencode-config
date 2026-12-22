@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import subprocess
@@ -73,10 +74,11 @@ class ProgramTest(unittest.TestCase):
             "    sys.exit(1)\n"
             "end = behavior['final']\n"
             "for index, unit in enumerate(manifest['units'].values()):\n"
-            "    unit['state'] = 'merged'\n"
-            "    unit['worker_sha'] = end\n"
-            "    unit['reviewed_sha'] = end\n"
-            "    unit['merge_sha'] = end\n"
+            "    unit['state'] = 'noop' if behavior.get('noop') else 'merged'\n"
+            "    if not behavior.get('noop'):\n"
+            "        unit['worker_sha'] = end\n"
+            "        unit['reviewed_sha'] = end\n"
+            "        unit['merge_sha'] = end\n"
             "    unit['follow_ups'] = behavior.get('follow_ups', [])\n"
             "manifest['target']['final_sha'] = end\n"
             "tasklib.save(args.task, manifest)\n"
@@ -189,6 +191,39 @@ class ProgramTest(unittest.TestCase):
         self.assertIn("pipeline exited 1", handoff["blocked_reason"])
         manifest = tasklib.load("demo-q1")
         self.assertEqual(manifest["units"]["u1"]["state"], "merged")
+
+    def test_nonzero_child_exit_blocks_even_when_units_noop(self) -> None:
+        programlib.init_program("demo", str(self.repo), "main")
+        self.add_plan("q1", final=SHA1, noop=True, exit_code=1, stderr="owner gate failed")
+        result = self.runner().run()
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["state"], "blocked")
+        quest = programlib.load("demo")["quests"][0]
+        self.assertEqual(quest["state"], "blocked")
+        self.assertIn("pipeline exited 1", quest["note"])
+        manifest = tasklib.load("demo-q1")
+        self.assertEqual(manifest["units"]["u1"]["state"], "noop")
+
+    def test_skip_rejects_active_quest_and_active_runner_lock(self) -> None:
+        programlib.init_program("demo", str(self.repo), "main")
+        self.add_plan("q1", final=SHA1)
+        program = programlib.load("demo")
+        program["quests"][0]["state"] = "active"
+        programlib.save(program)
+        with self.assertRaises(programlib.ProgramError):
+            programlib.skip("demo", "q1", "owner dropped it")
+        program = programlib.load("demo")
+        program["quests"][0]["state"] = "planned"
+        programlib.save(program)
+        lock_path = programlib.program_dir("demo") / "program.lock"
+        handle = lock_path.open("a+")
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            with self.assertRaises(programlib.ProgramError):
+                programlib.skip("demo", "q1", "owner dropped it")
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            handle.close()
 
     def test_dependent_quest_is_blocked_when_dependency_blocked(self) -> None:
         programlib.init_program("demo", str(self.repo), "main")

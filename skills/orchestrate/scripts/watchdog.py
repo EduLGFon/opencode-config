@@ -133,6 +133,28 @@ def _append_task_event(path: Path, event: dict) -> None:
         handle.write(json.dumps(payload) + "\n")
 
 
+def _block_manifest_unit(task: str | None, uid: str | None, reason: str) -> dict:
+    if not task or not uid:
+        return {}
+    if not tasklib.SLUG_RE.match(task):
+        return {"unit": uid, "block_error": "invalid task slug"}
+    path = tasklib.manifest_path(task)
+    if not path.exists():
+        return {"unit": uid, "block_error": "task manifest missing"}
+    manifest = tasklib.load(task)
+    unit = (manifest.get("units") or {}).get(uid)
+    if not isinstance(unit, dict):
+        return {"unit": uid, "block_error": "unit not found"}
+    if unit.get("state") not in tasklib.ACTIVE_STATES:
+        return {"unit": uid, "unit_state": unit.get("state")}
+    unit["state"] = "blocked"
+    unit["note"] = reason[:300]
+    unit["ended_at"] = tasklib.now()
+    tasklib.save(task, manifest)
+    tasklib.append_event(task, {"type": "watchdog_stop", "unit": uid, "reason": reason})
+    return {"unit": uid, "unit_state": "blocked"}
+
+
 def _age_seconds(lease: dict, now: float) -> float | None:
     stamp = lease.get("heartbeat_at") or lease.get("updated_at") or lease.get("started_at")
     parsed = tasklib.parse_time(str(stamp)) if stamp else None
@@ -299,6 +321,11 @@ def _scan_manifests(
                     stops.append({"session": session, "errors": [str(error)]})
                 stopped_sessions.add(session)
             reward["stop"] = stops
+            if any(item.get("errors") for item in stops):
+                reward["action"] = "stop_failed"
+                actions.append(reward)
+                _record_event(root_path, {"type": "reap", **reward})
+                continue
             reward["action"] = "stopped_manifest_sessions"
             unit["state"] = "blocked"
             unit["note"] = reason[:300]
@@ -353,16 +380,16 @@ def scan(
         if lease.get("state") not in (None, "active", "running"):
             continue
         kind = lease.get("kind")
-        if kind in ("run-child", "script", "program-supervisor") and lease.get("task"):
-            covered_tasks.add(str(lease["task"]))
-        session_marker = lease.get("session") or lease.get("lease_id")
-        if session_marker:
-            covered_sessions.add(str(session_marker))
         owner = lease.get("owner_pid")
         age = _age_seconds(lease, current)
         owner_dead = bool(owner) and not alive_fn(owner)
         stale_heartbeat = age is not None and age > stale_seconds
         if not owner_dead and not stale_heartbeat:
+            if kind in ("run-child", "script", "program-supervisor") and lease.get("task"):
+                covered_tasks.add(str(lease["task"]))
+            session_marker = lease.get("session") or lease.get("lease_id")
+            if session_marker:
+                covered_sessions.add(str(session_marker))
             skipped.append({"lease": str(path), "reason": "owner alive and heartbeat fresh"})
             continue
         reward = {
@@ -401,9 +428,16 @@ def scan(
                     api_client = (api_factory or agentapi.AgentApi)()
                 result = supervision.stop_session(api_client, session, reason)
                 reward["stop"] = result
-                reward["action"] = "stopped_session"
-                if task and tasklib.manifest_path(task).exists():
-                    tasklib.append_event(task, {"type": "watchdog_stop", "session": session, "reason": reason})
+                if result.get("errors"):
+                    reward["action"] = "stop_failed"
+                else:
+                    reward["action"] = "stopped_session"
+                    if task and tasklib.manifest_path(task).exists():
+                        tasklib.append_event(
+                            task,
+                            {"type": "watchdog_stop", "session": session, "reason": reason},
+                        )
+                    reward.update(_block_manifest_unit(task, lease.get("unit"), reason))
             except Exception as error:  # noqa: BLE001 - always report action failure
                 reward["error"] = str(error)
                 reward["action"] = "failed"

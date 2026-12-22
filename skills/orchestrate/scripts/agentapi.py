@@ -9,6 +9,7 @@ Standard library only; auth and service discovery come from `opencode api`.
 from __future__ import annotations
 
 import json
+import os
 import selectors
 import subprocess
 import time
@@ -140,13 +141,26 @@ class AgentApi:
         try:
             proc = subprocess.Popen(
                 cmd,
-                text=True,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
-                bufsize=1,
+                bufsize=0,
             )
         except OSError as error:
             raise ApiError(f"cannot open event stream: {error}") from error
+
+        def target_idle(line: str) -> bool:
+            line = line.strip()
+            if not line.startswith("data: "):
+                return False
+            try:
+                payload = json.loads(line[6:])
+            except json.JSONDecodeError:
+                return False
+            return (
+                payload.get("type") == "session.idle"
+                and (payload.get("data") or {}).get("sessionID") == session
+            )
+
         try:
             active = self.call("get", "/api/session/active")
             if not isinstance(active, dict) or session not in active:
@@ -155,8 +169,13 @@ class AgentApi:
             selector = selectors.DefaultSelector()
             selector.register(proc.stdout, selectors.EVENT_READ)
             deadline = time.monotonic() + max(0.0, limit)
+            buffer = b""
             try:
                 while True:
+                    while b"\n" in buffer:
+                        raw, buffer = buffer.split(b"\n", 1)
+                        if target_idle(raw.decode("utf-8", "replace")):
+                            return
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         raise supervision.SessionStalled(
@@ -166,21 +185,12 @@ class AgentApi:
                     ready = selector.select(timeout=remaining)
                     if not ready:
                         continue
-                    line = proc.stdout.readline()
-                    if not line:
+                    chunk = os.read(proc.stdout.fileno(), 4096)
+                    if not chunk:
+                        if buffer and target_idle(buffer.decode("utf-8", "replace")):
+                            return
                         raise ApiError("event stream ended before the session went idle")
-                    line = line.strip()
-                    if not line.startswith("data: "):
-                        continue
-                    try:
-                        payload = json.loads(line[6:])
-                    except json.JSONDecodeError:
-                        continue
-                    if (
-                        payload.get("type") == "session.idle"
-                        and (payload.get("data") or {}).get("sessionID") == session
-                    ):
-                        return
+                    buffer += chunk
             finally:
                 selector.close()
         finally:

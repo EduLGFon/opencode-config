@@ -58,9 +58,11 @@ program.py cancel --program P --quest Q [--reason TEXT]
 - Program approvals are copied into each quest's task manifest.
 - `--cleanup` is passed through to `pipeline.py` so merged worktrees are trashed
   only when the task manifest records the `worktree cleanup` approval.
-- `skip` and `cancel` mark a quest skipped or cancelled with a reason; when the
-  last blocker is skipped and no blocked quest remains, the program returns to
-  `planned`. `program.py status --summary` and `program.py next` print compact output for a
+- `skip` and `cancel` mark a quest skipped or cancelled with a reason; they take
+  `program.lock` non-blocking, reject an active runner or active quest, and return
+  the program to `planned` when the last blocker is skipped and no blocked quest
+  remains. Dependents of a skipped quest still block as `dependency not done`.
+  `program.py status --summary` and `program.py next` print compact output for a
   fresh planning/exception session. Handoffs are generated deterministically from
   task manifests; no LLM summary is stored as truth.
 

@@ -3,34 +3,63 @@
 
 from __future__ import annotations
 
-from program_io import ProgramError, append_event, load, now, save
+import fcntl
+
+from program_io import ProgramError, append_event, load, now, program_dir, save
+
+
+def _acquire_program_lock(slug: str):
+    path = program_dir(slug) / "program.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = path.open("a+")
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (BlockingIOError, OSError):
+        handle.close()
+        raise ProgramError("another program runner is running for this program")
+    return handle
+
+
+def _release_program_lock(handle) -> None:
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    finally:
+        handle.close()
 
 
 def set_quest_state(slug: str, qid: str, state: str, reason: str = "") -> dict:
     if state not in ("skipped", "cancelled"):
         raise ValueError("quest state must be skipped or cancelled")
-    program = load(slug)
-    quest = next((item for item in program.get("quests", []) if item.get("id") == qid), None)
-    if quest is None:
-        raise ValueError(f"unknown quest: {qid}")
-    if quest.get("state") == "done":
-        raise ProgramError(f"quest {qid} is done; cannot mark it {state}")
-    quest["state"] = state
-    quest["note"] = (reason or "").strip()[:300]
-    quest["ended_at"] = now()
-    quests = program.get("quests", [])
-    open_quests = [
-        item for item in quests if item.get("state") not in ("done", "skipped", "cancelled")
-    ]
-    if not open_quests:
-        program["state"] = "done"
-    elif program.get("state") == "blocked" and not any(
-        item.get("state") == "blocked" for item in quests
-    ):
-        program["state"] = "planned"
-    save(program)
-    append_event(slug, {"type": f"quest_{state}", "quest": qid, "reason": quest["note"]})
-    return quest
+    handle = _acquire_program_lock(slug)
+    try:
+        program = load(slug)
+        quest = next((item for item in program.get("quests", []) if item.get("id") == qid), None)
+        if quest is None:
+            raise ValueError(f"unknown quest: {qid}")
+        if quest.get("state") == "done":
+            raise ProgramError(f"quest {qid} is done; cannot mark it {state}")
+        if quest.get("state") == "active":
+            raise ProgramError(
+                f"quest {qid} is active; stop or resume the program before marking it {state}"
+            )
+        quest["state"] = state
+        quest["note"] = (reason or "").strip()[:300]
+        quest["ended_at"] = now()
+        quests = program.get("quests", [])
+        open_quests = [
+            item for item in quests if item.get("state") not in ("done", "skipped", "cancelled")
+        ]
+        if not open_quests:
+            program["state"] = "done"
+        elif program.get("state") == "blocked" and not any(
+            item.get("state") == "blocked" for item in quests
+        ):
+            program["state"] = "planned"
+        save(program)
+        append_event(slug, {"type": f"quest_{state}", "quest": qid, "reason": quest["note"]})
+        return quest
+    finally:
+        _release_program_lock(handle)
 
 
 def skip(slug: str, qid: str, reason: str = "") -> dict:
