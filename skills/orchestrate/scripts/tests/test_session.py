@@ -94,7 +94,7 @@ class SessionModelTest(unittest.TestCase):
             session.agentapi.AgentApi = lambda: FakeApi({"tokens": {"input": 130_000}})
             code = session.main(["context", "--session", "ses_x"])
         self.assertEqual(code, 1)
-        self.assertIn("approximate from cumulative session tokens", output.getvalue())
+        self.assertIn("approximation from cumulative session tokens", output.getvalue())
         self.assertIn("level: warn", output.getvalue())
 
         output = io.StringIO()

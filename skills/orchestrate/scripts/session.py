@@ -147,7 +147,7 @@ def context_usage(
 
 def format_context(sid: str, report: dict) -> str:
     source = (
-        "approximate from cumulative session tokens"
+        "approximation from cumulative session tokens"
         if report["approximate"]
         else "server-reported context tokens"
     )
@@ -169,9 +169,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--session")
     parser.add_argument("--agent", default="orchestrator")
     parser.add_argument("--model")
-    parser.add_argument("--warn-tokens", type=int, default=CONTEXT_WARN_TOKENS)
-    parser.add_argument("--handoff-tokens", type=int, default=CONTEXT_HANDOFF_TOKENS)
-    parser.add_argument("--limit-tokens", type=int, default=CONTEXT_LIMIT_TOKENS)
+    parser.add_argument(
+        "--warn-tokens", "--warn", dest="warn_tokens", type=int,
+        default=CONTEXT_WARN_TOKENS,
+    )
+    parser.add_argument(
+        "--handoff-tokens", "--handoff", dest="handoff_tokens", type=int,
+        default=CONTEXT_HANDOFF_TOKENS,
+    )
+    parser.add_argument(
+        "--limit-tokens", "--limit", dest="limit_tokens", type=int,
+        default=CONTEXT_LIMIT_TOKENS,
+    )
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
 
@@ -179,8 +188,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         sid = session_id(args.session)
         if args.command in ("context", "budget"):
+            info = (
+                api.session(sid)
+                if callable(getattr(api, "session", None))
+                else api.call("get", f"/api/session/{sid}")
+            )
             report = context_usage(
-                api.session(sid),
+                info,
                 warn_tokens=args.warn_tokens,
                 handoff_tokens=args.handoff_tokens,
                 limit_tokens=args.limit_tokens,
