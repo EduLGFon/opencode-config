@@ -22,6 +22,26 @@ Every tool passes the calling session id as the agent id and the plugin
 location as `--repo`, so workers in different worktrees share the same mailbox
 through the git common dir.
 
+## Automatic presence and context
+
+Active sessions need no manual registration to be discovered:
+
+- `tool.execute.before` runs `coord.py heartbeat --create` (throttled to 15s per
+  session) so the session appears live with `guard: false` and its agent role,
+  worktree and branch.
+- `session.hook("context")` runs `coord.py brief` before each model request.
+  `brief` ensures guard-off presence, refreshes active claims, peeks unread
+  messages without advancing the cursor, and injects a
+  `<coordination-mailbox>` system block when there is activity: live peers,
+  peer claims, own claims, unread messages, open proposals and recent decisions.
+  No block is injected when the session is alone with no activity. Mailbox data
+  is labeled as untrusted data, and unread messages repeat until the session
+  calls `coord_inbox`.
+- Automatic presence never enables the write guard; only explicit
+  `coord_register` or `register --guard` does.
+- Each model request costs one short Python `brief` call. Outside a git
+  repository without `COORD_DIR`, `brief` prints nothing and hooks stay idle.
+
 ## Write guard
 
 `tool.execute.before` checks `edit` and `write` calls for sessions that called
@@ -33,8 +53,8 @@ through the git common dir.
 
 Allowed writes refresh presence and renew the session's active claims. Shell
 commands are not intercepted; the skill protocol still applies to them.
-Unregistered sessions and sessions without the guard flag are never blocked.
-Guard infrastructure failures are logged and fail open.
+Sessions without the guard flag (including auto-registered sessions) are never
+blocked. Guard infrastructure failures are logged and fail open.
 
 ## Enable
 

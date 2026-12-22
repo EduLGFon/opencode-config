@@ -17,7 +17,7 @@ python3 skills/coordinate/scripts/coord.py <command> [options]
 
 ```text
 register --agent ID [--task T] [--role R] [--summary S] [--ttl S] [--guard] [--json]
-heartbeat --agent ID [--ttl S] [--json]
+heartbeat --agent ID [--ttl S] [--create] [--role R] [--json]
 leave --agent ID [--json]
 who [--all] [--json]
 ```
@@ -26,7 +26,11 @@ who [--all] [--json]
   worktree and branch, task, role, summary, ttl (default 300s), guard flag.
   Omitted fields keep their previous values; `--guard` stays on once set.
 - `heartbeat` refreshes presence and extends every active claim of the agent by
-  its own ttl. It never resurrects expired claims. Fails if not registered.
+  its own ttl. It never resurrects expired claims. Without `--create` it fails
+  when the agent is not registered. With `--create` it auto-registers a
+  guard-off presence (used by plugin hooks), sets role only when the record has
+  none, and preserves existing task, summary, guard and ttl unless `--ttl` is
+  given.
 - `leave` releases all claims and removes presence. The message cursor is kept.
 - `who` lists live agents (age within ttl); `--all` includes stale records.
 
@@ -98,15 +102,23 @@ decisions [--limit N] [--json]
 - `record` appends a manual decision (owner tiebreak, external choice) with an
   optional commit `--ref` or topic. `decisions` lists the append-only log.
 
-## Snapshot and guard
+## Snapshot, brief and guard
 
 ```text
 status [--agent ID] [--json]
+brief [--agent ID] [--role R] [--json]
 guard --agent ID --file PATH
 ```
 
 - `status` returns live agents, active claims, open proposals (resolving expired
   ones), the latest five decisions, and unread count for `--agent`.
+- `brief` is the context-injection helper used by the plugin context hook. It
+  ensures guard-off presence (auto-registering if missing), refreshes active
+  claims, peeks unread messages without advancing the cursor, and prints a
+  compact `<coordination-mailbox>` block when peers, peer claims, unread
+  messages, open proposals or recent decisions exist. It prints nothing when the
+  session is alone with no activity, and exits 0 with no output outside a git
+  repo without `COORD_DIR`. `--json` emits the raw snapshot for debugging.
 - `guard` is the hook used by the coordinate plugin. Exit 0 allows the write
   (including when the session is unregistered or not guarded). For a guarded
   session, the path must resolve inside its worktree and be covered by an active

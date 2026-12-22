@@ -17,9 +17,13 @@ plugin is enabled, prefer its `coord_*` tools; they bind the calling session id.
 
 ## Protocol
 
-1. **Start.** `coord_register` (or `coord.py register --guard`) with task, role
-   and summary. Read `coord_status` and `coord_inbox`. Peers are live while
-   heartbeated within their ttl (default 300s); re-register each turn.
+1. **Start.** Active plugin sessions auto-register guard-off and receive an
+   injected `<coordination-mailbox>` block when peers, messages, claims or
+   proposals exist. Call `coord_register` (or `coord.py register --guard`) with
+   task and summary to declare your work and enable the write guard. Read
+   `coord_status` and `coord_inbox`; unread messages repeat in injected context
+   until `coord_inbox` advances the cursor. Peers are live while heartbeated
+   within their ttl (default 300s); guarded writes and briefs refresh presence.
 2. **Claim before editing.** `coord_claim` repo-relative paths or globs. It
    rejects overlap with another agent's active claim. One writer per path.
    Shared surfaces (public API, schema, `AGENTS.md`, `DECISIONS.md`) need a claim
@@ -45,8 +49,8 @@ tool/turn check the inbox. Every wait has a deadline and an escalation path.
 
 ## Write guard
 
-`coord_register` enables the write guard for the session. Edit and write tool
-calls outside this session's active claims, or overlapping another active claim,
-fail with a message. Allowed writes refresh presence and claim leases. Shell
-writes are not intercepted, and unregistered sessions or sessions without the
-guard flag are never blocked. CLI sessions opt in with `register --guard`.
+Only explicit `coord_register` or `coord.py register --guard` enables the write
+guard; automatic presence created by the plugin has guard off and is never
+blocked. For a guarded session, edit and write tool calls outside this session's
+active claims, or overlapping another active claim, fail with a message. Allowed
+writes refresh presence and claim leases. Shell writes are not intercepted.

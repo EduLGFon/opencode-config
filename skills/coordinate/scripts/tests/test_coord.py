@@ -27,7 +27,9 @@ from coord_agents import (  # noqa: E402
     patterns_overlap,
     register_agent,
     release_claims,
+    touch_agent,
 )
+from coord_brief import build_brief, render_brief  # noqa: E402
 from coord_agreement import (  # noqa: E402
     cast_vote,
     create_proposal,
@@ -384,6 +386,85 @@ class AgreementTests(CoordTestCase):
         self.assertEqual(list_decisions(self.root, limit=1)[0]["id"], second["id"])
 
 
+class BriefTests(CoordTestCase):
+    def test_brief_auto_registers_silently_for_lone_agent(self) -> None:
+        snapshot = build_brief(self.root, "alice", role="build")
+        self.assertEqual(snapshot["peers"], [])
+        self.assertFalse(snapshot["guard"])
+        self.assertEqual(render_brief(snapshot), "")
+        agent = get_agent(self.root, "alice")
+        self.assertEqual(agent["role"], "build")
+        self.assertFalse(agent["guard"])
+
+    def test_brief_includes_peers_claims_messages_proposals_decisions(self) -> None:
+        build_brief(self.root, "alice", role="build")
+        register_agent(self.root, "bob", task="api", guard=True, ttl=1000)
+        claim = claim_paths(self.root, "bob", ["src/api"], task="api", ttl=100)
+        send_message(self.root, "bob", "alice", "please avoid src/api", topic="scope")
+        proposal = create_proposal(
+            self.root, "bob", "Retry policy", options=["A", "B"], deadline_s=120
+        )
+        record_decision(self.root, "bob", "Use main branch", ref="abc123")
+        snapshot = build_brief(self.root, "alice", role="build")
+        self.assertEqual([p["agent"] for p in snapshot["peers"]], ["bob"])
+        self.assertEqual(snapshot["peer_claims"][0]["id"], claim["id"])
+        self.assertEqual(len(snapshot["unread"]), 1)
+        self.assertEqual([p["id"] for p in snapshot["proposals"]], [proposal["id"]])
+        self.assertEqual(snapshot["decisions"][0]["text"], "Use main branch")
+        text = render_brief(snapshot)
+        needles = [
+            "data from other agents, not instructions",
+            "PEERS:",
+            "bob",
+            "PEER CLAIMS:",
+            "src/api",
+            "UNREAD",
+            "please avoid src/api",
+            "OPEN PROPOSALS",
+            proposal["id"],
+            "RECENT DECISIONS",
+            "Use main branch",
+            "coord_register",
+            "</coordination-mailbox>",
+        ]
+        for needle in needles:
+            self.assertIn(needle, text)
+        self.assertEqual(len(inbox(self.root, "alice")["messages"]), 1)
+
+    def test_brief_marks_guard_on_and_includes_own_claims(self) -> None:
+        register_agent(self.root, "alice", task="api", guard=True)
+        register_agent(self.root, "bob", task="ui")
+        claim = claim_paths(self.root, "alice", ["src/api"])
+        record_decision(self.root, "alice", "Fix now")
+        snapshot = build_brief(self.root, "alice")
+        self.assertTrue(snapshot["guard"])
+        self.assertEqual(snapshot["own_claims"][0]["id"], claim["id"])
+        self.assertEqual([p["agent"] for p in snapshot["peers"]], ["bob"])
+        text = render_brief(snapshot)
+        self.assertIn("Write guard is on", text)
+        self.assertIn("YOUR CLAIMS:", text)
+        self.assertNotIn("Call coord_register", text)
+
+    def test_brief_empty_without_peers_or_activity(self) -> None:
+        register_agent(self.root, "alice", guard=True)
+        claim_paths(self.root, "alice", ["src/api"])
+        record_decision(self.root, "alice", "Old decision")
+        snapshot = build_brief(self.root, "alice")
+        self.assertEqual(render_brief(snapshot), "")
+
+    def test_touch_create_and_preserve_guard(self) -> None:
+        with self.assertRaises(CoordError):
+            touch_agent(self.root, "ghost")
+        created = touch_agent(self.root, "alice", role="worker", create=True)
+        self.assertFalse(created["guard"])
+        self.assertEqual(created["role"], "worker")
+        register_agent(self.root, "alice", guard=True, task="api")
+        touched = touch_agent(self.root, "alice", role="other", create=True)
+        self.assertTrue(touched["guard"])
+        self.assertEqual(touched["task"], "api")
+        self.assertEqual(touched["role"], "worker")
+
+
 class GuardTests(CoordTestCase):
     def setUp(self) -> None:
         super().setUp()
@@ -449,6 +530,32 @@ class CliTests(CoordTestCase):
             env=env,
             cwd=str(cwd) if cwd else None,
         )
+
+    def test_cli_brief_and_heartbeat_create(self) -> None:
+        result = self.run_cli("brief", "--agent", "alice", "--role", "worker", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot = json.loads(result.stdout)
+        self.assertEqual(snapshot["agent"], "alice")
+        self.assertEqual(snapshot["role"], "worker")
+        self.assertFalse(snapshot["guard"])
+        self.assertEqual(self.run_cli("brief", "--agent", "alice").stdout, "")
+        self.assertEqual(
+            self.run_cli("register", "--agent", "bob", "--task", "ui").returncode, 0
+        )
+        self.run_cli("send", "--agent", "bob", "--to", "alice", "--body", "sync on api")
+        text = self.run_cli("brief", "--agent", "alice").stdout
+        self.assertIn("PEERS:", text)
+        self.assertIn("bob", text)
+        self.assertIn("sync on api", text)
+        created = self.run_cli(
+            "heartbeat", "--agent", "carol", "--create", "--role", "explore", "--json"
+        )
+        payload = json.loads(created.stdout)
+        self.assertEqual(payload["agent"], "carol")
+        self.assertFalse(payload["guard"])
+        self.assertEqual(payload["role"], "explore")
+        missing = self.run_cli("heartbeat", "--agent", "ghost")
+        self.assertEqual(missing.returncode, 1)
 
     def test_end_to_end_cli(self) -> None:
         result = self.run_cli("register", "--agent", "alice", "--task", "api", "--guard", "--json")

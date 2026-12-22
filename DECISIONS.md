@@ -1,10 +1,5 @@
 # Decisions
 
-## D07 File mailbox for peer agent coordination
-Date: 2026-12-22
-Decision: Peer agents and orchestrators sharing a repo coordinate through a file mailbox under `<git-common-dir>/coord/` (`skills/coordinate/scripts/coord.py`): presence heartbeats, append-only JSONL messages with per-agent cursors, TTL path claims with conservative overlap checks, and proposals/votes with deadlines plus an append-only decision log. A plugin (`plugins/coordinate/`) exposes session-scoped `coord_*` tools and an opt-in write guard for registered guarded sessions. State stays untracked and host-local.
-Reason: Zero-infrastructure, harness-agnostic coordination shared across worktrees was needed now; a SQLite or MCP broker is deferred until cross-host or higher-contention needs appear.
-Consequences: No daemon, so deadlines resolve lazily on reads and votes; claims expire by wall clock and glob overlap is conservative; shell writes bypass the guard; guard infrastructure errors fail open; each writer session claims its own paths while orchestrators coordinate scope via messages and proposals.
 
 ## D01 Program runner for ordered quests
 Date: 2026-12-21
@@ -42,3 +37,15 @@ Date: 2026-12-22
 Decision: Select role variants by role (high for workers/reviewers/critics, low for explore/utility). Share rate-limit cooldowns across tasks. Persist review/resume caps and block repeated identical findings. Gate checks commit hygiene, report file/acceptance coverage, reviewer command success and advisory critic report structure. Reviewer/critic FAIL require blocker/major; bug fixes need regression evidence and `acceptance[].method`. Post-merge smoke retries once before revert. Quest specs use the six-section template and are required when `policy.critic` is `required`; `task.py metrics` aggregates role/model metrics across tasks.
 Reason: Reviewers and critics ran at low variants, quota waves repeated across tasks, caps reset on restart, and gate evidence relied on prompt compliance.
 Consequences: Higher review quality at free-tier cost; stale/false evidence and repeated loops fail earlier; smoke flake no longer forces revert; program quests need structured specs.
+
+## D07 File mailbox for peer agent coordination
+Date: 2026-12-22
+Decision: Peer agents and orchestrators sharing a repo coordinate through a file mailbox under `<git-common-dir>/coord/` (`skills/coordinate/scripts/coord.py`): presence heartbeats, append-only JSONL messages with per-agent cursors, TTL path claims with conservative overlap checks, and proposals/votes with deadlines plus an append-only decision log. A plugin (`plugins/coordinate/`) exposes session-scoped `coord_*` tools and an opt-in write guard for registered guarded sessions. State stays untracked and host-local.
+Reason: Zero-infrastructure, harness-agnostic coordination shared across worktrees was needed now; a SQLite or MCP broker is deferred until cross-host or higher-contention needs appear.
+Consequences: No daemon, so deadlines resolve lazily on reads and votes; claims expire by wall clock and glob overlap is conservative; shell writes bypass the guard; guard infrastructure errors fail open; each writer session claims its own paths while orchestrators coordinate scope via messages and proposals.
+
+## D08 Automatic presence and mailbox context injection
+Date: 2026-12-22
+Decision: The coordinate plugin auto-registers active sessions with guard off on tool use (throttled `heartbeat --create`) and runs `coord.py brief` from a `session.hook("context")` before each model request. `brief` ensures guard-off presence, refreshes active claims, peeks unread messages without advancing the cursor, and injects a labeled `<coordination-mailbox>` system block when peers, peer claims, unread messages, open proposals or recent decisions exist. Explicit `coord_register` or `register --guard` remains the only way to enable the write guard.
+Reason: Pull-only mailboxes left messages unseen until a model called `coord_inbox`, and sessions only appeared after explicit registration; active models should discover peers and unread state automatically without forcing a write guard on ordinary sessions.
+Consequences: Every active plugin session in a git repo appears live with guard off; each model request costs a short Python `brief` call and may carry a dynamic system part that stays stable while mailbox state is unchanged; unread messages repeat until `coord_inbox` advances the cursor; injected mailbox content is labeled untrusted data; guard protection still requires explicit registration and still excludes shell writes.

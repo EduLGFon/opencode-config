@@ -15,6 +15,8 @@ const SCRIPT = resolve(
 
 const TIMEOUT_MS = 120000
 const GUARD_TIMEOUT_MS = 15000
+const HOOK_TIMEOUT_MS = 10000
+const TOUCH_INTERVAL_MS = 15000
 const OUTPUT_LIMIT = 50000
 const WRITE_TOOLS = new Set([
   "edit",
@@ -105,6 +107,22 @@ export default Plugin.define({
   async setup(ctx) {
     const repo = (ctx as unknown as { location?: { directory?: string } }).location?.directory || process.cwd()
     const baseAgent = (sessionID: string, args: string[]) => [...args, "--agent", sessionID, "--repo", repo]
+    const lastTouch = new Map<string, number>()
+
+    const touchSession = async (sessionID: string, agent: string) => {
+      const nowMs = Date.now()
+      const last = lastTouch.get(sessionID) || 0
+      if (nowMs - last < TOUCH_INTERVAL_MS) return
+      lastTouch.set(sessionID, nowMs)
+      const result = await execPython(
+        ["heartbeat", "--create", "--agent", sessionID, "--role", agent, "--repo", repo],
+        undefined,
+        HOOK_TIMEOUT_MS,
+      )
+      if (result.failed) {
+        console.error("coord auto-heartbeat unavailable:", (result.stderr || `exit ${result.code}`).trim().slice(0, 300))
+      }
+    }
 
     await ctx.tool.transform((editor) => {
       editor.add({
@@ -322,6 +340,11 @@ export default Plugin.define({
     })
 
     await ctx.tool.hook("execute.before", async (event) => {
+      try {
+        await touchSession(String(event.sessionID), String(event.agent))
+      } catch (error) {
+        console.error("coord auto-heartbeat failed:", error instanceof Error ? error.message : String(error))
+      }
       if (!WRITE_TOOLS.has(event.tool)) return
       const filePath = extractPath(event.input)
       if (!filePath) return
@@ -342,6 +365,29 @@ export default Plugin.define({
       }
       if (result.code === 0) return
       throw new Error((result.stderr || "write blocked by coordinate guard").trim().slice(0, 2000))
+    })
+
+    await ctx.session.hook("context", async (event) => {
+      try {
+        const sessionID = String(event.sessionID)
+        const agent = String(event.agent)
+        const result = await execPython(
+          ["brief", "--agent", sessionID, "--role", agent, "--repo", repo],
+          undefined,
+          HOOK_TIMEOUT_MS,
+        )
+        if (result.failed) {
+          console.error("coord brief unavailable:", (result.stderr || `exit ${result.code}`).trim().slice(0, 300))
+          return
+        }
+        if (result.code !== 0) return
+        lastTouch.set(sessionID, Date.now())
+        const text = result.stdout.trim()
+        if (!text) return
+        event.system.push({ type: "text", text })
+      } catch (error) {
+        console.error("coord context injection failed:", error instanceof Error ? error.message : String(error))
+      }
     })
   },
 })

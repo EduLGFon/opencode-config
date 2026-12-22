@@ -107,7 +107,7 @@ Global defaults: ~/.config/opencode/AGENTS.md
 - Never push, deploy, force-push, or rewrite history without explicit authorization. Never run production migrations, restarts, DNS/firewall changes, or kill switches without owner approval.
 - Ask before destructive git: `reset --hard`, `clean`, force checkout, branch deletion, rebasing shared branches. Never delete untracked or modified work you did not create.
 - Parallel writers use separate worktrees and branches. One writer per worktree. Never edit, rebase, or merge another unit's worktree.
-- Multiple agents on one repo: load the coordinate skill; register and heartbeat, check inbox at turn boundaries, claim paths before editing (each writer session claims its own), and record shared decisions.
+- Multiple agents on one repo: active sessions auto-register in the coordinate mailbox and receive injected mailbox context; load the coordinate skill, call `coord_register` to enable the guard, claim paths before editing (each writer session claims its own), and record shared decisions.
 
 ## Tools, shell, context
 

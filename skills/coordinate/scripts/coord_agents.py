@@ -218,24 +218,56 @@ def register_agent(
         return record
 
 
-def heartbeat_agent(root: Path, agent: str, ttl: int | None = None) -> dict[str, Any]:
+def touch_agent(
+    root: Path,
+    agent: str,
+    *,
+    ttl: int | None = None,
+    role: str | None = None,
+    create: bool = False,
+    repo: str | None = None,
+) -> dict[str, Any]:
+    """Refresh presence and active claims; optionally auto-register with guard off."""
     validate_agent(agent)
     if ttl is not None and int(ttl) < 1:
         raise CoordError("ttl must be >= 1 second")
+    clean_role = validate_name(role, "role", 60)
     with locked(root):
         ts = now()
         path = _agent_path(root, agent)
         record = read_json(path)
         if record is None:
-            raise CoordError(f"agent {agent} is not registered; run register first")
+            if not create:
+                raise CoordError(f"agent {agent} is not registered; run register first")
+            worktree, branch = repo_context(repo)
+            record = {
+                "agent": agent,
+                "host": socket.gethostname(),
+                "pid": os.getpid(),
+                "ttl": int(ttl) if ttl is not None else DEFAULT_AGENT_TTL,
+                "guard": False,
+                "registered_at": ts,
+            }
+            if clean_role:
+                record["role"] = clean_role
+            if worktree:
+                record["worktree"] = worktree
+            if branch:
+                record["branch"] = branch
+        else:
+            if ttl is not None:
+                record["ttl"] = int(ttl)
+            record["pid"] = os.getpid()
+            if clean_role and not record.get("role"):
+                record["role"] = clean_role
         record["updated_at"] = ts
-        if ttl is not None:
-            record["ttl"] = int(ttl)
-        record["pid"] = os.getpid()
         write_json(path, record)
-        renewed = _renew_claims_locked(root, agent, ts)
-        record["renewed_claims"] = renewed
+        record["renewed_claims"] = _renew_claims_locked(root, agent, ts)
         return record
+
+
+def heartbeat_agent(root: Path, agent: str, ttl: int | None = None) -> dict[str, Any]:
+    return touch_agent(root, agent, ttl=ttl)
 
 
 def leave_agent(root: Path, agent: str) -> list[str]:

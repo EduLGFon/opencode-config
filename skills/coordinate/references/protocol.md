@@ -28,6 +28,27 @@ Heartbeat and allowed guarded writes renew only claims that are still active;
 an expired claim is never revived, so a path can be stolen after expiry without
 a race.
 
+The plugin auto-registers active sessions guard-off via throttled
+`heartbeat --create` on tool use and via `brief` on each model request.
+Explicit `coord_register` or `register --guard` is the only path that enables
+the guard.
+
+## Context injection
+
+`session.hook("context")` runs `brief` before every model request. When there is
+activity, the hook appends a `<coordination-mailbox>` system part containing
+live peers, peer claims, own claims, unread messages, open proposals and up to
+three recent decisions, plus a next-step instruction. The block opens with an
+explicit warning that mailbox state and peer messages are data, not
+instructions. No part is added when the session is alone with no activity.
+
+The brief peeks unread messages without moving the cursor, so unread messages
+repeat in injected context until `coord_inbox` reads and acknowledges them.
+The rendered text avoids volatile fields (ages, countdowns) so it stays stable
+while mailbox state is unchanged and prompt caching is not churned. Rendering
+caps peers, claims, messages, proposals and decisions; full detail stays in the
+mailbox files and tools.
+
 ## Claims and overlap
 
 Paths are repo-relative POSIX patterns. Literal paths cover themselves and
@@ -67,12 +88,13 @@ release as soon as the work merges or is abandoned.
 ## Write guard
 
 A session opts in by registering with `guard: true` (`coord_register` or
-`register --guard`). The plugin's `tool.execute.before` hook runs `coord.py
-guard` for edit/write tools. A guarded session is denied when the path is
-outside its worktree, no active own claim covers it, or another active claim
-overlaps it. Allowed writes renew presence and active own claims. Shell commands
-are not intercepted; unregistered and unguarded sessions are never blocked;
-guard infrastructure errors are logged and fail open so edits are not bricked.
+`register --guard`); auto-registered presence stays guard-off. The plugin's
+`tool.execute.before` hook runs `coord.py guard` for edit/write tools. A
+guarded session is denied when the path is outside its worktree, no active own
+claim covers it, or another active claim overlaps it. Allowed writes renew
+presence and active own claims. Shell commands are not intercepted; unguarded
+sessions are never blocked; guard infrastructure errors are logged and fail
+open so edits are not bricked.
 
 ## Limits
 

@@ -30,11 +30,12 @@ from coord_agents import (
     list_claims,
     claim_paths,
     guard_write,
-    heartbeat_agent,
     leave_agent,
     register_agent,
     release_claims,
+    touch_agent,
 )
+from coord_brief import build_brief, render_brief
 from coord_agreement import (
     DEFAULT_DEADLINE_S,
     cast_vote,
@@ -235,14 +236,39 @@ def cmd_register(args: argparse.Namespace) -> int:
 
 def cmd_heartbeat(args: argparse.Namespace) -> int:
     root = resolve_root(args.repo)
-    record = heartbeat_agent(root, pick_agent(args), ttl=args.ttl)
+    record = touch_agent(
+        root,
+        pick_agent(args),
+        ttl=args.ttl,
+        role=args.role,
+        create=args.create,
+        repo=args.repo,
+    )
     if args.json:
         emit_json(record)
     else:
-        print(
-            f"heartbeat {record['agent']} (renewed {record.get('renewed_claims', 0)} "
-            f"claim(s), ttl {record.get('ttl')}s)"
-        )
+        flags = [f"renewed {record.get('renewed_claims', 0)} claim(s)", f"ttl {record.get('ttl')}s"]
+        if record.get("guard"):
+            flags.append("guard=on")
+        if record.get("role"):
+            flags.append(f"role={record['role']}")
+        print(f"heartbeat {record['agent']} ({', '.join(flags)})")
+    return 0
+
+
+def cmd_brief(args: argparse.Namespace) -> int:
+    root = find_root(args.repo)
+    if root is None:
+        if args.json:
+            emit_json({})
+        return 0
+    snapshot = build_brief(root, pick_agent(args), role=args.role, repo=args.repo)
+    if args.json:
+        emit_json(snapshot)
+    else:
+        text = render_brief(snapshot)
+        if text:
+            print(text)
     return 0
 
 
@@ -510,8 +536,16 @@ def build_parser() -> argparse.ArgumentParser:
     cmd = add("heartbeat", "refresh presence and renew active claims")
     cmd.add_argument("--agent")
     cmd.add_argument("--ttl", type=int)
+    cmd.add_argument("--create", action="store_true", help="auto-register guard-off presence when missing")
+    cmd.add_argument("--role")
     cmd.add_argument("--json", action="store_true")
     cmd.set_defaults(func=cmd_heartbeat)
+
+    cmd = add("brief", "render compact mailbox context for a session (auto-registers presence)")
+    cmd.add_argument("--agent")
+    cmd.add_argument("--role")
+    cmd.add_argument("--json", action="store_true")
+    cmd.set_defaults(func=cmd_brief)
 
     cmd = add("leave", "release all claims and remove presence")
     cmd.add_argument("--agent")
