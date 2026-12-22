@@ -1,5 +1,11 @@
 # Decisions
 
+## D07 File mailbox for peer agent coordination
+Date: 2026-12-22
+Decision: Peer agents and orchestrators sharing a repo coordinate through a file mailbox under `<git-common-dir>/coord/` (`skills/coordinate/scripts/coord.py`): presence heartbeats, append-only JSONL messages with per-agent cursors, TTL path claims with conservative overlap checks, and proposals/votes with deadlines plus an append-only decision log. A plugin (`plugins/coordinate/`) exposes session-scoped `coord_*` tools and an opt-in write guard for registered guarded sessions. State stays untracked and host-local.
+Reason: Zero-infrastructure, harness-agnostic coordination shared across worktrees was needed now; a SQLite or MCP broker is deferred until cross-host or higher-contention needs appear.
+Consequences: No daemon, so deadlines resolve lazily on reads and votes; claims expire by wall clock and glob overlap is conservative; shell writes bypass the guard; guard infrastructure errors fail open; each writer session claims its own paths while orchestrators coordinate scope via messages and proposals.
+
 ## D01 Program runner for ordered quests
 Date: 2026-12-21
 Decision: Use pre-planned quests under `program.py`, with one task manifest and pipeline run per quest, deterministic handoff JSON and a compact stop card. Normal runs have no orchestrator LLM in the loop; exceptions run in a fresh session via `program.py next`.

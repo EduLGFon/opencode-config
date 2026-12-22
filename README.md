@@ -1,8 +1,9 @@
 # OpenCode config
 
 Shareable OpenCode configuration: global agent rules (`AGENTS.md`), subagent
-definitions (`agents/`), slash commands (`commands/`), and the orchestration skill
-(`skills/orchestrate/`).
+definitions (`agents/`), slash commands (`commands/`), the orchestration skill
+(`skills/orchestrate/`), and the peer coordination mailbox
+(`skills/coordinate/`, `plugins/coordinate/`).
 
 Secrets and machine-local settings (`cli.json`, `service.json`) are intentionally
 excluded.
@@ -15,9 +16,9 @@ cd ~/.config/opencode-config
 ./install.sh
 ```
 
-`install.sh` symlinks `AGENTS.md`, `opencode.jsonc`, `agents/`, `commands/`, and
-`skills/` into `~/.config/opencode` (override the destination with
-`OPENCODE_CONFIG_DIR`). Existing real files are renamed to `*.bak`.
+`install.sh` symlinks `AGENTS.md`, `opencode.jsonc`, `agents/`, `commands/`,
+`skills/`, and `plugins/` into `~/.config/opencode` (override the destination
+with `OPENCODE_CONFIG_DIR`). Existing real files are renamed to `*.bak`.
 
 ## Sync changes
 
@@ -34,6 +35,9 @@ git add -A && git commit -m "..." && git push
 - `agents/` - subagent prompts (orchestrator, worker, reviewer, critic, utility, explore).
 - `commands/` - slash commands.
 - `skills/orchestrate/` - orchestration skill: deterministic pipeline (`pipeline.py`), ordered quest runner (`program.py`), supervisor/watchdog for stalled sessions and scripts, systemd user unit (`systemd/`), role specs, one-shot integration (`integrate.py`) and tests.
+- `skills/coordinate/` - file mailbox skill for peer agents/orchestrators: presence, messages, TTL path claims, proposals/votes, decision log (`scripts/coord.py`, `references/`, tests). State lives under `<git-common-dir>/coord/`, never in git history.
+- `plugins/coordinate/` - OpenCode tools wrapping the mailbox plus an opt-in write guard for registered sessions.
+- `plugins/orchestrate-supervisor/` - live supervision tools (status, probe, orphans, cancel).
 - `DECISIONS.md` - accepted architecture decisions.
 - `opencode.jsonc` - non-secret OpenCode settings.
 
@@ -43,4 +47,7 @@ git add -A && git commit -m "..." && git push
 cd skills/orchestrate
 python3 -m unittest discover -s scripts/tests -q
 python3 scripts/validate-models.py --strict
+
+cd ../coordinate
+python3 -m unittest discover -s scripts/tests -q
 ```

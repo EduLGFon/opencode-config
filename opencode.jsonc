@@ -5,7 +5,7 @@
   "experimental": {
     "full_codemode": true
   },
-  "plugins": ["./plugins/orchestrate-supervisor"],
+  "plugins": ["./plugins/orchestrate-supervisor", "./plugins/coordinate"],
   "agents": {
     "explore": { "steps": 80 },
     "general": { "steps": 120 }

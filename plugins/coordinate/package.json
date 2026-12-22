@@ -1,0 +1,13 @@
+{
+  "name": "coordinate-mailbox",
+  "version": "1.0.0",
+  "description": "File mailbox coordination tools for agents sharing a repository (presence, messages, path claims, proposals) with an opt-in write guard.",
+  "type": "module",
+  "exports": {
+    ".": "./index.ts"
+  },
+  "files": ["index.ts", "README.md"],
+  "dependencies": {
+    "@opencode/plugin": "latest"
+  }
+}
