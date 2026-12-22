@@ -138,7 +138,8 @@ Run from the skill directory:
 
 ```text
 python3 scripts/task.py init --task SLUG --repo PATH --ref REF \
-  [--policy default|tier2-only] [--critic required|advisory|off] [--budget USD] [--start-sha SHA]
+  [--policy default|tier2-only] [--critic required|advisory|off] [--budget USD] [--start-sha SHA] \
+  [--quest-id ID] [--quest-program P] [--quest-spec PATH] [--quest-objective TEXT]
 python3 scripts/task.py add-unit --task SLUG --id U1 --objective TEXT \
   --owned PATH[,PATH] [--depends-on U0] [--effort low|medium|high|xhigh|max] \
   [--risk normal|security|persistent-data|public-api] [--model MODEL#VARIANT] \
@@ -183,7 +184,7 @@ before a report exists.
 
 ## Status and watch
 
-`task.py status` prints units, elapsed time, review progress and spend.
+`task.py status` prints units, elapsed time, review and critic progress and spend.
 `scripts/watch.py` adds ledger stall, rate-limit, fan-out and budget exit codes
 and next-action suggestions as a secondary check. Autonomous stall handling is in
 `supervision.py`, `program.py run` and `watchdog.py`; `supervise.py` shows live

@@ -762,5 +762,106 @@ class PipelineTests(unittest.TestCase):
         self.assertNotEqual(worker_sessions[0], unit["session"])
 
 
+    def _seed_running_unit(self) -> dict:
+        self.make_manifest()
+        manifest = tasklib.load("demo")
+        unit = manifest["units"]["u1"]
+        unit["state"] = "running"
+        unit["worktree"] = str(self.root / "wt" / "u1")
+        unit["branch"] = "orch/demo/u1"
+        unit["base_sha"] = SHA
+        unit["session"] = "ses_existing"
+        tasklib.save("demo", manifest)
+        return unit
+
+    def test_resume_active_stall_retries_in_fresh_session(self) -> None:
+        class ResumeStallApi(ScriptedApi):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.resume_stalled = False
+
+            def wait(self, session: str, **kwargs):
+                if session == "ses_existing" and not self.resume_stalled:
+                    self.resume_stalled = True
+                    raise supervision.SessionStalled("resume stalled", session=session)
+                return None
+
+        self._seed_running_unit()
+        api = ResumeStallApi([worker_report()], [reviewer_report()])
+        result = self.build(api).run_unit("u1", resume=True)
+        self.assertEqual(result["action"], "merged", result)
+        unit = tasklib.load("demo")["units"]["u1"]
+        self.assertEqual(unit["stall_retries"], 1)
+        self.assertEqual(len(unit["stalls"]), 1)
+        self.assertIn("ses_existing", api.interrupted)
+        self.assertNotEqual(unit["session"], "ses_existing")
+
+    def test_resume_active_rate_limit_switches_model_and_retries(self) -> None:
+        class ResumeLimitedApi(ScriptedApi):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.limited = False
+
+            def wait(self, session: str, **kwargs):
+                if session == "ses_existing" and not self.limited:
+                    self.limited = True
+                    raise supervision.SessionRateLimited("429 Too Many Requests", session=session)
+                return None
+
+        initial = self._seed_running_unit()
+        old_model = initial["model"]
+        api = ResumeLimitedApi([worker_report()], [reviewer_report()])
+        result = self.build(api).run_unit("u1", resume=True)
+        self.assertEqual(result["action"], "merged", result)
+        manifest = tasklib.load("demo")
+        unit = manifest["units"]["u1"]
+        self.assertNotEqual(unit["model"], old_model)
+        self.assertEqual(unit["stalls"], [])
+        self.assertIn("ses_existing", api.interrupted)
+        self.assertTrue(
+            any("rate limit" in str(call.get("error") or "") for call in manifest["calls"])
+        )
+
+    def test_fix_worker_rate_limit_switches_model_and_retests(self) -> None:
+        class FixLimitedApi(ScriptedApi):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.worker_waits = 0
+
+            def wait(self, session: str, **kwargs):
+                if self.sessions[session]["agent"] == "worker":
+                    self.worker_waits += 1
+                    if self.worker_waits == 2:
+                        raise supervision.SessionRateLimited(
+                            "429 Too Many Requests", session=session
+                        )
+                return None
+
+        self.make_manifest()
+        old_model = tasklib.load("demo")["units"]["u1"]["model"]
+        finding = {
+            "severity": "major",
+            "file": "src/x.py",
+            "line": 4,
+            "message": "wrong result",
+        }
+        api = FixLimitedApi(
+            [worker_report(), worker_report(sha=SHA2), worker_report(sha=SHA2)],
+            [reviewer_report("FAIL", findings=[finding], exit_code=1), reviewer_report()],
+        )
+        result = self.build(api).run_unit("u1")
+        self.assertEqual(result["action"], "merged", result)
+        manifest = tasklib.load("demo")
+        unit = manifest["units"]["u1"]
+        self.assertNotEqual(unit["model"], old_model)
+        self.assertEqual(unit["stalls"], [])
+        self.assertTrue(
+            any("rate limit" in str(call.get("error") or "") for call in manifest["calls"])
+        )
+        self.assertGreaterEqual(
+            len([sid for sid, info in api.sessions.items() if info["agent"] == "worker"]), 2
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

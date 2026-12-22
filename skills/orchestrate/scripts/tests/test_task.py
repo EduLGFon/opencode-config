@@ -386,6 +386,50 @@ class TaskCliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Orchestration report", result.stdout)
 
+    def test_cli_init_sets_quest_metadata(self) -> None:
+        result = self.run_cli(
+            "init",
+            "--task",
+            "cli-quest",
+            "--repo",
+            str(self.root),
+            "--ref",
+            "main",
+            "--quest-id",
+            "q1",
+            "--quest-program",
+            "release",
+            "--quest-spec",
+            "/tmp/q1.md",
+            "--quest-objective",
+            "add retry",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        manifest = json.loads((self.root / "cli-quest" / "task.json").read_text())
+        self.assertEqual(
+            manifest["quest"],
+            {
+                "id": "q1",
+                "program": "release",
+                "spec": "/tmp/q1.md",
+                "objective": "add retry",
+            },
+        )
+
+    def test_status_shows_critic_progress(self) -> None:
+        manifest = tasklib.new_manifest(
+            "t", str(self.root), "main", critic="required", start_sha=SHA
+        )
+        manifest["units"]["u1"] = tasklib.unit_template(
+            "u1", "x", ["src/x.py"], state="critiquing",
+            model="opencode/deepseek-v4.1-flash-free#max", implementer_family="deepseek",
+        )
+        data = tasklib.status(manifest)
+        self.assertEqual(data["units"][0]["critic"], "0/1")
+        text = tasklib.format_status(data)
+        self.assertIn("CRITIC", text)
+        self.assertIn("0/1", text)
+
     def test_cli_usage_reports_tokens(self) -> None:
         self.assertEqual(
             self.run_cli("init", "--task", "cli-usage", "--repo", str(self.root), "--ref", "main").returncode,

@@ -1203,6 +1203,7 @@ def status(manifest: dict, at: datetime | None = None, rate_window_min: int = 30
     at = at or datetime.now(timezone.utc)
     rows = []
     attention = []
+    critic_mode_name = critic_mode(manifest)
     for uid, unit in manifest.get("units", {}).items():
         elapsed = (
             minutes_since(unit.get("started_at"), at)
@@ -1224,6 +1225,11 @@ def status(manifest: dict, at: datetime | None = None, rate_window_min: int = 30
             "overdue": overdue,
             "stalled": stalled,
             "reviews": f"{len(approved_review_families(unit))}/{required_reviews(unit)}",
+            "critic": (
+                f"{len(approved_critic_families(unit))}/1"
+                if critic_mode_name == "required"
+                else critic_mode_name
+            ),
             "note": unit.get("note", ""),
         }
         rows.append(row)
@@ -1285,12 +1291,15 @@ def format_status(data: dict) -> str:
     else:
         lines.append(f"Budget: ${budget['spent_usd']:.4f} / no limit")
     lines.append("")
-    lines.append(f"{'UNIT':<12} {'STATE':<16} {'EFFORT':<8} {'ELAPSED':<9} {'REVIEWS':<8} NOTE")
+    lines.append(
+        f"{'UNIT':<12} {'STATE':<16} {'EFFORT':<8} {'ELAPSED':<9} "
+        f"{'REVIEWS':<8} {'CRITIC':<8} NOTE"
+    )
     for row in data["units"]:
         elapsed = "-" if row["elapsed_min"] is None else f"{row['elapsed_min']:.0f}m"
         lines.append(
             f"{row['id']:<12} {row['state']:<16} {row['effort']:<8} {elapsed:<9} "
-            f"{row['reviews']:<8} {row['note'][:40]}"
+            f"{row['reviews']:<8} {str(row.get('critic', 'off')):<8} {row['note'][:40]}"
         )
     lines.append("")
     if data["attention"]:

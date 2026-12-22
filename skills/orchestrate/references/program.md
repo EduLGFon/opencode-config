@@ -41,8 +41,10 @@ program.py init --program P --repo PATH --ref REF [--policy default|tier2-only] 
 program.py add-quest --program P --id Q --plan PATH [--spec PATH] [--objective TEXT] [--depends-on Q]
 program.py status --program P [--summary|--json]
 program.py next --program P [--json]
-program.py run --program P [--resume] [--continue-independent] [--max-concurrency N] [--summary|--json]
+program.py run --program P [--resume] [--continue-independent] [--max-concurrency N] [--cleanup] [--summary|--json]
 program.py approve --program P --scope TEXT [--note TEXT]
+program.py skip --program P --quest Q [--reason TEXT]
+program.py cancel --program P --quest Q [--reason TEXT]
 ```
 
 - Default run is sequential and fail-fast. A blocked quest stops the program;
@@ -54,7 +56,11 @@ program.py approve --program P --scope TEXT [--note TEXT]
 - `--resume` allows active/blocked quests with an existing task manifest. It does
   not delete worktrees or reset blocked units.
 - Program approvals are copied into each quest's task manifest.
-- `program.py status --summary` and `program.py next` print compact output for a
+- `--cleanup` is passed through to `pipeline.py` so merged worktrees are trashed
+  only when the task manifest records the `worktree cleanup` approval.
+- `skip` and `cancel` mark a quest skipped or cancelled with a reason; when the
+  last blocker is skipped and no blocked quest remains, the program returns to
+  `planned`. `program.py status --summary` and `program.py next` print compact output for a
   fresh planning/exception session. Handoffs are generated deterministically from
   task manifests; no LLM summary is stored as truth.
 
@@ -88,8 +94,22 @@ watchdog.py daemon [--root PATH] [--interval S]
 
 It kills stale recorded process groups, interrupts stale recorded sessions,
 cancels task-owned jobs, blocks the affected quest/program and records
-`watchdog-events.jsonl`. It never touches unrecorded processes or sessions and
-never deletes sessions.
+`watchdog-events.jsonl`. It also scans active task manifests for recorded
+sessions that have no fresh lease and are stale by unit age: when the server says
+such a session is still live, it stops the session, cancels its task-owned jobs,
+blocks the unit and records a `watchdog_stop` task event. If live state cannot be
+read it fails closed and skips the unit. It never touches unrecorded processes or
+sessions and never deletes sessions.
+
+Optional systemd user unit: `systemd/opencode-orchestrate-watchdog.service`.
+It is not installed or enabled automatically. Enable it explicitly with:
+
+```sh
+mkdir -p ~/.config/systemd/user
+cp skills/orchestrate/systemd/opencode-orchestrate-watchdog.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now opencode-orchestrate-watchdog.service
+```
 
 ## Stop card and handoff
 

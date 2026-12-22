@@ -42,6 +42,49 @@ def check(name: str, status: str, detail: str) -> dict:
     return {"name": name, "status": status, "detail": detail}
 
 
+def active_lease_progress(manifest: dict, at: datetime | None) -> dict[str, dict]:
+    slug = manifest.get("task")
+    if not slug:
+        return {}
+    directory = tasklib.task_dir(slug) / "leases"
+    if not directory.is_dir():
+        return {}
+    now = at or datetime.now(timezone.utc)
+    rows: dict[str, dict] = {}
+    for path in sorted(directory.glob("*.json")):
+        try:
+            lease = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(lease, dict):
+            continue
+        if lease.get("state") not in (None, "active", "running"):
+            continue
+        uid = lease.get("unit")
+        if not isinstance(uid, str) or not uid:
+            continue
+        stamp = (
+            lease.get("last_progress_at")
+            or lease.get("progress_at")
+            or lease.get("started_at")
+            or lease.get("heartbeat_at")
+        )
+        parsed = tasklib.parse_time(str(stamp)) if stamp else None
+        if parsed is None:
+            continue
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        age_min = max(0.0, (now - parsed).total_seconds() / 60.0)
+        existing = rows.get(uid)
+        if existing is None or age_min < existing["age_min"]:
+            rows[uid] = {
+                "age_min": age_min,
+                "last_progress_at": str(stamp),
+                "lease": str(path),
+            }
+    return rows
+
+
 def stalled_suggestion(task: str, row: dict) -> str:
     return (
         f"{row['id']}: mark the unit and branch blocked; check live state with "
@@ -76,6 +119,14 @@ def evaluate(
 ) -> tuple[dict, int, list[str], list[str]]:
     data = tasklib.status(manifest, at=at, rate_window_min=rate_window)
     rows = data["units"]
+    lease_rows = active_lease_progress(manifest, at)
+    for row in rows:
+        lease = lease_rows.get(row["id"])
+        row["lease_active"] = lease is not None
+        if lease is not None:
+            row["lease_age_min"] = round(lease["age_min"], 1)
+            row["lease_last_progress_at"] = lease["last_progress_at"]
+            row["elapsed_min"] = round(lease["age_min"], 1)
 
     stalled_rows = [
         row

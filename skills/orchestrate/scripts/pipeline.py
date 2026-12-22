@@ -575,6 +575,64 @@ class Pipeline:
         self.record_stall(uid, role, model, session, error, stop)
         return stop
 
+    def handle_rate_limited(
+        self,
+        uid: str,
+        role: str,
+        model: str,
+        session: str,
+        error: Exception,
+    ) -> dict:
+        stop = supervision.stop_session(self.api, session, str(error))
+        message = f"rate limit: {error}"
+        self.record_error(uid, role, model, session, message)
+        self.event(
+            uid,
+            "session_rate_limited",
+            role=role,
+            session=session,
+            error=message,
+            actions=stop.get("actions") or [],
+            cancelled_jobs=stop.get("cancelled_jobs") or [],
+        )
+        return stop
+
+    def fallback_worker_model(
+        self,
+        uid: str,
+        current_model: str,
+        *,
+        tried_bases: set[str] | None = None,
+        tried_families: list[str] | None = None,
+    ) -> str | None:
+        manifest = self.store.load()
+        excluded_bases = set(tried_bases or [])
+        excluded_bases.add(tasklib.model_base(current_model))
+        excluded_families = list(tried_families or [])
+        family = tasklib.model_family(current_model)
+        if family:
+            excluded_families.append(family)
+        excluded_families.extend(unavailable_families(manifest))
+        candidates = tasklib.reviewer_candidates(
+            None,
+            (manifest.get("policy") or {}).get("name", "default"),
+            exclude_families=list(dict.fromkeys(excluded_families)),
+        )
+        for item in candidates:
+            if item["base"] in excluded_bases:
+                continue
+            if check_model_policy(manifest, item["model"]) is None:
+                return item["model"]
+        return None
+
+    def update_worker_model(self, uid: str, model: str) -> None:
+        def record(manifest: dict) -> None:
+            unit = manifest["units"][uid]
+            unit["model"] = model
+            unit["implementer_family"] = tasklib.model_family(model)
+
+        self.store.update(record)
+
     def consume_stall_retry(self, uid: str, role: str, error: Exception) -> bool:
         outcome = {"allowed": False, "retries": 0}
 
@@ -684,18 +742,7 @@ class Pipeline:
             report = extract_report(text)
             usage = self.api.usage(session_id)
         except supervision.SessionRateLimited as error:
-            stop = supervision.stop_session(self.api, session_id, str(error))
-            message = f"rate limit: {error}"
-            self.record_error(uid, role, model, session_id, message)
-            self.event(
-                uid,
-                "session_rate_limited",
-                role=role,
-                session=session_id,
-                error=message,
-                actions=stop.get("actions") or [],
-                cancelled_jobs=stop.get("cancelled_jobs") or [],
-            )
+            self.handle_rate_limited(uid, role, model, session_id, error)
             raise ModelUnavailable(f"{model} rate limited: {error}") from error
         except supervision.SessionStalled as error:
             self.stop_and_record_stall(uid, role, model, session_id, error)
@@ -952,23 +999,37 @@ class Pipeline:
                 )
                 switched += 1
         fresh_session = False
+        limited_bases: set[str] = set()
+        limited_families: list[str] = []
         while True:
+            active_model = target_model or model
+            manifest = self.store.load()
+            unit = manifest["units"][uid]
+            problem = check_launch(manifest, uid, "worker") or check_model_policy(
+                manifest, active_model
+            )
+            if problem:
+                raise PipelineError(problem)
             prompt_text = fix_prompt(report)
             if fresh_session:
                 brief_path = self.brief_builder(
-                    self.task, uid, "worker", target_model or model, unit.get("implementer_family")
+                    self.task,
+                    uid,
+                    "worker",
+                    active_model,
+                    tasklib.model_family(active_model) or unit.get("implementer_family"),
                 )
                 prompt_text = (
                     f"Read {brief_path} and follow it exactly. Worktree: {unit['worktree']}. "
-                    f"You are running as {target_model or model}.\n\n{prompt_text}"
+                    f"You are running as {active_model}.\n\n{prompt_text}"
                 )
             try:
                 self.api.prompt(session, prompt_text)
                 self.wait_session(
                     uid,
                     "worker",
-                    target_model or model,
-                    unit.get("implementer_family"),
+                    active_model,
+                    tasklib.model_family(active_model) or unit.get("implementer_family"),
                     session,
                 )
                 text = self.api.last_assistant_text(session)
@@ -976,40 +1037,60 @@ class Pipeline:
                 usage = self.api.usage(session)
                 break
             except supervision.SessionStalled as error:
-                self.stop_and_record_stall(uid, "worker", target_model or model, session, error)
+                self.stop_and_record_stall(uid, "worker", active_model, session, error)
                 if not self.consume_stall_retry(uid, "worker", error):
                     raise PipelineError(f"stall retry cap reached: {error}") from error
                 manifest = self.store.load()
                 unit = manifest["units"][uid]
                 retries = int(unit.get("stall_retries") or 0)
                 if retries >= 2:
-                    target_model = self.escalate_worker_model(uid, target_model or model)
-                session = self.ensure_session_unit(
-                    uid, "worker", target_model or model, unit.get("implementer_family")
-                )
+                    target_model = self.escalate_worker_model(uid, active_model)
+                manifest = self.store.load()
+                unit = manifest["units"][uid]
+                retry_model = target_model or model
+                family = tasklib.model_family(retry_model) or unit.get("implementer_family")
+                session = self.ensure_session_unit(uid, "worker", retry_model, family)
                 unit = self.store.load()["units"][uid]
                 fresh_session = True
                 self.event(
                     uid,
                     "stalled_retry",
                     role="worker",
-                    model=target_model or model,
+                    model=retry_model,
                     error=str(error),
                 )
                 continue
             except supervision.SessionRateLimited as error:
-                stop = supervision.stop_session(self.api, session, str(error))
-                self.record_error(uid, "worker", target_model or model, session, f"rate limit: {error}")
+                self.handle_rate_limited(uid, "worker", active_model, session, error)
+                limited_bases.add(tasklib.model_base(active_model))
+                family = tasklib.model_family(active_model)
+                if family:
+                    limited_families.append(family)
+                replacement = self.fallback_worker_model(
+                    uid,
+                    active_model,
+                    tried_bases=limited_bases,
+                    tried_families=limited_families,
+                )
+                if not replacement:
+                    raise PipelineError(
+                        f"worker fix rate limited with no allowed fallback: {error}"
+                    ) from error
+                target_model = replacement
+                self.update_worker_model(uid, replacement)
                 self.event(
                     uid,
-                    "session_rate_limited",
+                    "model_fallback",
                     role="worker",
-                    session=session,
+                    model=replacement,
                     error=str(error),
-                    actions=stop.get("actions") or [],
-                    cancelled_jobs=stop.get("cancelled_jobs") or [],
                 )
-                raise ModelUnavailable(f"{target_model or model} rate limited: {error}") from error
+                session = self.ensure_session_unit(
+                    uid, "worker", replacement, tasklib.model_family(replacement)
+                )
+                unit = self.store.load()["units"][uid]
+                fresh_session = True
+                continue
             except (agentapi.ApiError, OSError) as error:
                 self.record_error(uid, "worker", target_model or model, session, str(error))
                 raise PipelineError(f"worker resume failed: {error}") from error
@@ -1180,20 +1261,39 @@ class Pipeline:
         session = unit.get("session")
         if not session:
             raise PipelineError("active unit has no recorded worker session")
+        model = unit.get("model") or ""
         try:
             self.wait_session(
                 uid,
                 "worker",
-                unit.get("model") or "",
+                model,
                 unit.get("implementer_family"),
                 session,
             )
         except supervision.SessionStalled as error:
-            self.stop_and_record_stall(uid, "worker", unit.get("model") or "", session, error)
-            raise PipelineError(f"active worker session stalled: {error}") from error
+            self.stop_and_record_stall(uid, "worker", model, session, error)
+            if not self.consume_stall_retry(uid, "worker", error):
+                raise PipelineError(f"stall retry cap reached: {error}") from error
+            manifest = self.store.load()
+            unit = manifest["units"][uid]
+            retries = int(unit.get("stall_retries") or 0)
+            target = model
+            if retries >= 2:
+                target = self.escalate_worker_model(uid, model)
+            self.event(uid, "stalled_retry", role="worker", model=target, error=str(error))
+            self.run_worker(uid)
+            return self.run_unit(uid, resume=False)
         except supervision.SessionRateLimited as error:
-            self.stop_and_record_stall(uid, "worker", unit.get("model") or "", session, error)
-            raise PipelineError(f"active worker session rate limited: {error}") from error
+            self.handle_rate_limited(uid, "worker", model, session, error)
+            replacement = self.fallback_worker_model(uid, model)
+            if not replacement:
+                raise PipelineError(
+                    f"active worker session rate limited with no allowed fallback: {error}"
+                ) from error
+            self.update_worker_model(uid, replacement)
+            self.event(uid, "model_fallback", role="worker", model=replacement, error=str(error))
+            self.run_worker(uid)
+            return self.run_unit(uid, resume=False)
         text = self.api.last_assistant_text(session)
         report = extract_report(text)
         if not report:

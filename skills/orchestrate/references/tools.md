@@ -31,6 +31,7 @@ gate.py owner         G4: every unit terminal, spend and approvals complete
 session.py show
 session.py check [--agent orchestrator]
 session.py set --model provider/model#variant
+session.py context [--warn-tokens N] [--handoff-tokens N] [--limit-tokens N] [--json]
 ```
 
 A session keeps the model and variant it started with. Editing an agent file does
@@ -38,10 +39,17 @@ not retune an open session, so a stale session can run at a higher effort than t
 config says. `check` compares the current session with the agent frontmatter and
 exits 1 on a mismatch; `set` applies the configured model.
 
+`context` reports the planning/exception session context budget (defaults: warn
+120000, handoff 180000, limit 300000) from server session tokens. If the API only
+exposes cumulative tokens it labels the readout as approximate. Exit codes: 0 ok,
+1 warn, 2 handoff, 3 limit. Write the handoff and start a fresh session at the
+handoff threshold.
+
 ## `task.py` - manifest, reports
 
 ```text
-task.py init --task SLUG --repo PATH --ref REF [--policy default|tier2-only] [--budget USD]
+task.py init --task SLUG --repo PATH --ref REF [--policy default|tier2-only] [--budget USD] \
+  [--quest-id ID] [--quest-program P] [--quest-spec PATH] [--quest-objective TEXT]
 task.py add-unit --task SLUG --id U --objective TEXT --owned PATH[,PATH] ...
 task.py set-unit --task SLUG --id U [--state STATE] [--worker-sha SHA] [--session SES] ...
 task.py target --task SLUG [--ref REF] [--start-sha SHA]
@@ -62,7 +70,7 @@ task.py path --task SLUG
   cooldowns and fan-out stay accurate. Use it whenever a launch fails with 429,
   quota or `resource_exhausted`, and whenever `supervise.py probe` finds a live
   hit you handle by hand.
-- `status` shows units, elapsed time, review progress and spend.
+- `status` shows units, elapsed time, review and critic progress and spend.
 - `usage` aggregates real tokens and cost per unit, role and model. The pipeline
   fills `tokens_in`/`tokens_out` from the server session; manual launches can
   still pass `--tokens-in`/`--tokens-out` to `task.py call`.
@@ -76,8 +84,10 @@ program.py init --program P --repo PATH --ref REF [--policy default|tier2-only] 
 program.py add-quest --program P --id Q --plan PATH [--spec PATH] [--objective TEXT] [--depends-on Q]
 program.py status --program P [--summary|--json]
 program.py next --program P [--json]
-program.py run --program P [--resume] [--continue-independent] [--max-concurrency N] [--summary|--json]
+program.py run --program P [--resume] [--continue-independent] [--max-concurrency N] [--cleanup] [--summary|--json]
 program.py approve --program P --scope TEXT [--note TEXT]
+program.py skip --program P --quest Q [--reason TEXT]
+program.py cancel --program P --quest Q [--reason TEXT]
 ```
 
 `run` executes quests sequentially in pre-planned order, each with derived task
@@ -86,6 +96,8 @@ quest's `final_sha`, writes deterministic `handoff.json`, applies program
 approvals to task manifests and stops fail-fast with a bounded `stop-card.json`.
 It owns a supervisor lease and kills a silent pipeline child process group.
 `--resume` continues active/blocked quests with an existing task manifest.
+`--cleanup` passes through to `pipeline.py`; `skip` and `cancel` mark a quest
+skipped or cancelled with a reason.
 `next` prints the compact brief for a fresh exception/planning session. State
 lives under `/tmp/opencode/orchestrate/programs/<program>/`. See
 `references/program.md`.
@@ -97,10 +109,14 @@ watchdog.py scan [--root PATH] [--stale-seconds N] [--dry-run] [--json]
 watchdog.py daemon [--root PATH] [--interval S]
 ```
 
-Single-instance daemon/scan over lease files. Acts only when the owner process is
-dead or its heartbeat is stale: kills recorded child process groups, interrupts
-recorded sessions, cancels task-owned jobs, blocks the affected quest/program and
-appends `watchdog-events.jsonl`. Never touches unrecorded processes or sessions.
+Single-instance daemon/scan over lease files plus an active-manifest fallback.
+Acts only when the owner process is dead or its heartbeat is stale: kills recorded
+child process groups, interrupts recorded sessions, cancels task-owned jobs, blocks
+the affected quest/program and appends `watchdog-events.jsonl`. For active task
+units with stale recorded sessions and no fresh lease, it checks server liveness
+and stops live sessions before blocking the unit. Never touches unrecorded
+processes or sessions. Optional user unit:
+`systemd/opencode-orchestrate-watchdog.service` (not auto-enabled).
 
 ## `watch.py` - T1 stall, rate-limit, fan-out and budget detector
 

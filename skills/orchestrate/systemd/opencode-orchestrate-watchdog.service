@@ -1,0 +1,12 @@
+[Unit]
+Description=OpenCode orchestration backup watchdog
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/env python3 %h/.config/opencode/skills/orchestrate/scripts/watchdog.py daemon
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

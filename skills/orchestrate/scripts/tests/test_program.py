@@ -53,7 +53,9 @@ class ProgramTest(unittest.TestCase):
             "parser.add_argument('--task', required=True)\n"
             "parser.add_argument('--plans', required=True)\n"
             "parser.add_argument('--resume', action='store_true')\n"
-            "args = parser.parse_args()\n"
+            "parser.add_argument('--cleanup', action='store_true')\n"
+            "args, _unknown = parser.parse_known_args()\n"
+            "(Path(args.plans) / f'{args.task.rsplit(chr(45), 1)[-1]}.cleanup.txt').write_text(str(args.cleanup))\n"
             "qid = args.task.rsplit('-', 1)[-1]\n"
             "behavior = json.loads((Path(args.plans) / f'{qid}.behavior.json').read_text())\n"
             "log = Path(args.plans) / 'order.log'\n"
@@ -78,6 +80,9 @@ class ProgramTest(unittest.TestCase):
             "    unit['follow_ups'] = behavior.get('follow_ups', [])\n"
             "manifest['target']['final_sha'] = end\n"
             "tasklib.save(args.task, manifest)\n"
+            "if behavior.get('stderr'):\n"
+            "    sys.stderr.write(str(behavior['stderr']) + chr(10))\n"
+            "sys.exit(int(behavior.get('exit_code', 0)))\n"
         )
 
     def _cleanup(self) -> None:
@@ -164,6 +169,27 @@ class ProgramTest(unittest.TestCase):
         self.assertEqual(handoff["state"], "blocked")
         self.assertEqual(handoff["blocked_reason"], "u1: fake blocked")
 
+    def test_nonzero_child_exit_blocks_even_when_units_merged(self) -> None:
+        programlib.init_program("demo", str(self.repo), "main")
+        self.add_plan("q1", final=SHA1, exit_code=1, stderr="owner gate failed")
+        result = self.runner().run()
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["state"], "blocked")
+        program = programlib.load("demo")
+        quest = program["quests"][0]
+        self.assertEqual(quest["state"], "blocked")
+        self.assertIn("pipeline exited 1", quest["note"])
+        self.assertIn("owner gate failed", quest["note"])
+        card = json.loads((programlib.program_dir("demo") / "stop-card.json").read_text())
+        self.assertEqual(card["child"]["exit"], 1)
+        self.assertIn("pipeline exited 1", card["reason"])
+        self.assertIn("owner gate failed", card["child"]["stderr_tail"])
+        handoff = json.loads((programlib.quest_dir("demo", "q1") / "handoff.json").read_text())
+        self.assertEqual(handoff["state"], "blocked")
+        self.assertIn("pipeline exited 1", handoff["blocked_reason"])
+        manifest = tasklib.load("demo-q1")
+        self.assertEqual(manifest["units"]["u1"]["state"], "merged")
+
     def test_dependent_quest_is_blocked_when_dependency_blocked(self) -> None:
         programlib.init_program("demo", str(self.repo), "main")
         self.add_plan("q1", block=True)
@@ -213,6 +239,40 @@ class ProgramTest(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         manifest = tasklib.load("demo-q1")
         self.assertTrue(any(a["scope"] == "tier 2 reviewer" for a in manifest["approvals"]))
+
+    def test_skip_and_cancel_mark_quests_and_unblock_program(self) -> None:
+        programlib.init_program("demo", str(self.repo), "main")
+        self.add_plan("q1", block=True)
+        plan2 = self.plans / "q2.plan.json"
+        plan2.write_text(
+            json.dumps(
+                {
+                    "task": "ignored",
+                    "target": {"repo": str(self.repo), "ref": "main"},
+                    "units": [{"id": "u1", "objective": "q2", "owned_paths": ["src/b.py"]}],
+                }
+            )
+        )
+        (self.plans / "q2.behavior.json").write_text(json.dumps({"final": SHA2}))
+        programlib.add_quest("demo", "q2", str(plan2), depends_on=["q1"])
+        result = self.runner().run()
+        self.assertFalse(result["ok"])
+        skipped = programlib.skip("demo", "q1", "owner dropped it")
+        self.assertEqual(skipped["state"], "skipped")
+        self.assertEqual(programlib.load("demo")["state"], "planned")
+        cancelled = programlib.cancel("demo", "q2", "not needed")
+        self.assertEqual(cancelled["state"], "cancelled")
+        program = programlib.load("demo")
+        self.assertEqual(program["state"], "done")
+        with self.assertRaises(ValueError):
+            programlib.cancel("demo", "missing", "x")
+
+    def test_run_passes_cleanup_flag_to_pipeline(self) -> None:
+        programlib.init_program("demo", str(self.repo), "main")
+        self.add_plan("q1", final=SHA1)
+        result = self.runner(cleanup=True).run()
+        self.assertTrue(result["ok"], result)
+        self.assertEqual((self.plans / "q1.cleanup.txt").read_text(), "True")
 
     def test_next_brief_includes_plan_and_handoff_paths(self) -> None:
         programlib.init_program("demo", str(self.repo), "main", start_sha=self.base)

@@ -91,6 +91,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         max_concurrency=args.max_concurrency,
         child_soft_s=args.child_soft_seconds,
         child_hard_s=args.child_hard_seconds,
+        cleanup=args.cleanup,
     )
     result = runner.run()
     if args.json:
@@ -121,6 +122,13 @@ def cmd_run(args: argparse.Namespace) -> int:
 def cmd_approve(args: argparse.Namespace) -> int:
     approval = programlib.approve(args.program, args.scope, args.note or "")
     dump(approval)
+    return 0
+
+
+def cmd_skip(args: argparse.Namespace) -> int:
+    action = programlib.cancel if args.command == "cancel" else programlib.skip
+    quest = action(args.program, args.quest, args.reason or "")
+    print(f"{quest['id']} {quest['state']} note={quest.get('note') or ''}")
     return 0
 
 
@@ -166,6 +174,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--max-concurrency", type=int, default=4)
     run.add_argument("--summary", action="store_true", help="print bounded pipeline summary tail")
     run.add_argument("--json", action="store_true")
+    run.add_argument("--cleanup", action="store_true", help="pass --cleanup to the pipeline")
     run.add_argument("--child-soft-seconds", type=float)
     run.add_argument("--child-hard-seconds", type=float)
     run.set_defaults(func=cmd_run)
@@ -175,6 +184,16 @@ def build_parser() -> argparse.ArgumentParser:
     approve.add_argument("--scope", required=True)
     approve.add_argument("--note")
     approve.set_defaults(func=cmd_approve)
+
+    for command, help_text in (
+        ("skip", "mark a quest skipped"),
+        ("cancel", "mark a quest cancelled"),
+    ):
+        item = sub.add_parser(command, help=help_text)
+        item.add_argument("--program", required=True)
+        item.add_argument("--quest", required=True)
+        item.add_argument("--reason")
+        item.set_defaults(func=cmd_skip)
     return parser
 
 

@@ -38,6 +38,15 @@ def cmd_init(args: argparse.Namespace) -> int:
     path = tasklib.manifest_path(args.task)
     if path.exists() and not args.force:
         raise ValueError(f"manifest already exists: {path} (use --force to overwrite)")
+    quest_values = {
+        "id": getattr(args, "quest_id", None),
+        "program": getattr(args, "quest_program", None),
+        "spec": getattr(args, "quest_spec", None),
+        "objective": getattr(args, "quest_objective", None),
+    }
+    quest = None
+    if any(value is not None for value in quest_values.values()):
+        quest = {key: value or "" for key, value in quest_values.items()}
     manifest = tasklib.new_manifest(
         args.task,
         args.repo,
@@ -46,6 +55,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         budget_usd=args.budget,
         start_sha=args.start_sha,
         critic=getattr(args, "critic", "required"),
+        quest=quest,
     )
     tasklib.ensure_dirs(args.task)
     tasklib.save(args.task, manifest)
@@ -310,6 +320,10 @@ def build_parser() -> argparse.ArgumentParser:
     init.add_argument("--critic", choices=sorted(tasklib.CRITIC_MODES), default="required")
     init.add_argument("--budget", type=float)
     init.add_argument("--start-sha")
+    init.add_argument("--quest-id")
+    init.add_argument("--quest-program")
+    init.add_argument("--quest-spec")
+    init.add_argument("--quest-objective")
     init.add_argument("--force", action="store_true")
     init.set_defaults(func=cmd_init)
 

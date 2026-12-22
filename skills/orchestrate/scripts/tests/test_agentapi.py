@@ -14,6 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import agentapi  # noqa: E402
+import supervision  # noqa: E402
 
 
 class ModelParsingTests(unittest.TestCase):
@@ -150,6 +151,16 @@ esac"""
 esac"""
         self.fake(body)
         agentapi.AgentApi(timeout=5).wait_event("ses_x")
+
+    def test_wait_event_times_out_instead_of_blocking(self) -> None:
+        body = """case "$*" in
+  *"/api/session/active"*) echo '{"data":{"ses_x":{}}}' ;;
+  *"/api/event"*) exec sleep 5 ;;
+  *) echo '{}' ;;
+esac"""
+        self.fake(body)
+        with self.assertRaises(supervision.SessionStalled):
+            agentapi.AgentApi(timeout=5).wait_event("ses_x", timeout=0.05)
 
     def test_create_session_sends_model_and_location(self) -> None:
         capture = self.bin / "args.json"

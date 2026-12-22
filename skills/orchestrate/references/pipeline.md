@@ -97,6 +97,9 @@ Reviewers and critics share the review-round cap (3) and worker-resume cap (2).
   per unit. Workers restart in a fresh session on the same worktree/branch and
   escalate on the second retry; reviewers/critics switch family.
 - A stalled worker fix or resume is handled the same way while budget remains.
+- A rate-limited worker fix or resume switches to the next allowed family within
+  the active policy and retries in a fresh session; if no allowed fallback remains
+  it stops instead of reusing the limited model.
 - Scripts and acceptance checks run in their own process group with output files
   and a hard timeout; a timeout kills the whole group and never counts as PASS.
 - `program.py run` supervises the pipeline child process group and heartbeat. A

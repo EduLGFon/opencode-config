@@ -76,7 +76,7 @@ Investigate (delegate to `explore`) → plan → design contracts → implement
 
 ## 1. Preflight
 
-0. Run `python3 scripts/session.py check`. A session keeps the model variant it
+0. Run `python3 scripts/session.py check` and `session.py context`. A session keeps the model variant it
    started with; if it does not match `agents/orchestrator.md`, run
    `session.py set --model <configured>` before planning.
 1. Run `git rev-parse --show-toplevel`. If it fails, ask the owner with the

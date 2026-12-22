@@ -25,6 +25,10 @@ class FakeApi:
     def __init__(self) -> None:
         self.interrupted: list[str] = []
         self.cancelled: list[str] = []
+        self.live: set[str] = set()
+
+    def active_sessions(self) -> dict:
+        return {session: {} for session in self.live}
 
     def interrupt(self, session: str) -> None:
         self.interrupted.append(session)
@@ -72,13 +76,14 @@ class WatchdogTests(unittest.TestCase):
         program["quests"][0]["task"] = "demo-q1"
         programlib.save(program)
 
-    def make_task(self, task: str = "demo-q1") -> None:
+    def make_task(self, task: str = "demo-q1", *, started_at: str | None = None) -> None:
         manifest = tasklib.new_manifest(task, str(self.root / "repo"), "main", start_sha=SHA)
         unit = tasklib.unit_template(
             "u1", "x", ["src/x.py"], state="running", session="ses_worker"
         )
         unit["reviewer_sessions"] = ["ses_reviewer"]
         unit["critic_sessions"] = ["ses_critic"]
+        unit["started_at"] = started_at
         manifest["units"]["u1"] = unit
         tasklib.ensure_dirs(task)
         tasklib.save(task, manifest)
@@ -191,6 +196,97 @@ class WatchdogTests(unittest.TestCase):
         self.assertEqual(dry["actions"][0]["action"], "would_reap")
         self.assertEqual(self.killed, [])
         self.assertTrue(store.path_for("stale").exists())
+
+    def test_stale_manifest_live_session_without_lease_is_stopped_and_blocked(self) -> None:
+        self.make_program()
+        self.make_task("demo-q1", started_at=OLD)
+        manifest = tasklib.load("demo-q1")
+        manifest["quest"] = {"id": "q1", "program": "demo"}
+        tasklib.save("demo-q1", manifest)
+        self.api.live = {"ses_worker"}
+        result = watchdog.scan(
+            self.root,
+            now=NOW,
+            stale_seconds=60,
+            alive_fn=lambda pid: False,
+            kill_fn=self.kill_fn,
+            api_factory=lambda: self.api,
+        )
+        self.assertEqual(len(result["actions"]), 1)
+        action = result["actions"][0]
+        self.assertEqual(action["source"], "manifest")
+        self.assertEqual(action["action"], "stopped_manifest_sessions")
+        self.assertEqual(action["sessions"], ["ses_worker"])
+        self.assertEqual(self.api.interrupted, ["ses_worker"])
+        self.assertEqual(self.api.cancelled, ["ses_worker"])
+        updated = tasklib.load("demo-q1")
+        self.assertEqual(updated["units"]["u1"]["state"], "blocked")
+        self.assertIn("watchdog reaped stale manifest unit", updated["units"]["u1"]["note"])
+        program = programlib.load("demo")
+        self.assertEqual(program["state"], "blocked")
+        self.assertEqual(program["quests"][0]["state"], "blocked")
+        self.assertTrue((self.root / "watchdog-events.jsonl").exists())
+        events = (tasklib.task_dir("demo-q1") / "events.jsonl").read_text()
+        self.assertIn("watchdog_stop", events)
+
+    def test_manifest_unit_with_idle_sessions_is_skipped(self) -> None:
+        self.make_task("plain", started_at=OLD)
+        result = watchdog.scan(
+            self.root,
+            now=NOW,
+            stale_seconds=60,
+            alive_fn=lambda pid: False,
+            kill_fn=self.kill_fn,
+            api_factory=lambda: self.api,
+        )
+        self.assertEqual(result["actions"], [])
+        self.assertTrue(any(item.get("reason") == "no live recorded session" for item in result["skipped"]))
+        self.assertEqual(tasklib.load("plain")["units"]["u1"]["state"], "running")
+
+    def test_manifest_task_under_fresh_child_lease_is_skipped(self) -> None:
+        self.make_program()
+        self.make_task("demo-q1", started_at=OLD)
+        self.api.live = {"ses_worker", "ses_reviewer", "ses_critic"}
+        store = programlib.supervision.LeaseStore(programlib.leases_dir("demo"))
+        store.write(
+            "child-q1-fresh",
+            {
+                "kind": "run-child",
+                "program": "demo",
+                "quest": "q1",
+                "task": "demo-q1",
+                "owner_pid": 1234,
+                "heartbeat_at": "2026-01-02T00:59:30Z",
+                "state": "active",
+            },
+        )
+        result = watchdog.scan(
+            self.root,
+            now=NOW,
+            stale_seconds=60,
+            alive_fn=lambda pid: True,
+            kill_fn=self.kill_fn,
+            api_factory=lambda: self.api,
+        )
+        self.assertEqual(result["actions"], [])
+        self.assertEqual(self.api.interrupted, [])
+        self.assertTrue(any(item.get("reason") == "covered by active lease" for item in result["skipped"]))
+
+    def test_manifest_dry_run_does_not_stop(self) -> None:
+        self.make_task("plain", started_at=OLD)
+        self.api.live = {"ses_worker"}
+        result = watchdog.scan(
+            self.root,
+            now=NOW,
+            stale_seconds=60,
+            alive_fn=lambda pid: False,
+            kill_fn=self.kill_fn,
+            api_factory=lambda: self.api,
+            dry_run=True,
+        )
+        self.assertEqual(result["actions"][0]["action"], "would_reap")
+        self.assertEqual(self.api.interrupted, [])
+        self.assertEqual(tasklib.load("plain")["units"]["u1"]["state"], "running")
 
     def test_done_lease_is_ignored(self) -> None:
         self.make_program()

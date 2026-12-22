@@ -4,7 +4,8 @@
 The per-run supervisor is primary. This daemon is a dead-man switch for stale
 leases whose owner died or stopped heartbeating: it kills recorded child process
 groups, interrupts recorded sessions, cancels task shell jobs and writes an audit
-event. Scope is strictly lease files under the orchestration root.
+event. It also scans active manifests for stale recorded sessions that have no
+fresh lease, checks server liveness and stops any that are still live.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import json
 import os
 import signal
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -37,6 +39,98 @@ def lease_paths(root: Path) -> list[Path]:
                 continue
             paths.append(path)
     return paths
+
+
+def manifest_paths(root: Path) -> list[Path]:
+    if not root.exists():
+        return []
+    return [path for path in sorted(root.glob("*/task.json")) if path.is_file()]
+
+
+def _unit_sessions(manifest: dict, uid: str, unit: dict) -> list[str]:
+    sessions: list[str] = []
+    candidates = [unit.get("session")]
+    candidates.extend(unit.get("reviewer_sessions") or [])
+    candidates.extend(unit.get("critic_sessions") or [])
+    candidates.extend(unit.get("pipeline_sessions") or [])
+    for call in manifest.get("calls") or []:
+        if isinstance(call, dict) and call.get("unit") == uid:
+            candidates.append(call.get("session"))
+    for session in candidates:
+        if isinstance(session, str) and session and session not in sessions:
+            sessions.append(session)
+    return sessions
+
+
+def _unit_age_seconds(manifest: dict, unit: dict, now: float) -> float | None:
+    stamp = unit.get("started_at") or manifest.get("updated_at") or manifest.get("created_at")
+    parsed = tasklib.parse_time(str(stamp)) if stamp else None
+    if parsed is None:
+        return None
+    return now - parsed.timestamp()
+
+
+def _active_sessions(api_client, cache: dict) -> set[str] | None:
+    if "sessions" in cache:
+        return cache["sessions"]
+    result: set[str] | None = None
+    active_fn = getattr(api_client, "active_sessions", None)
+    if callable(active_fn):
+        try:
+            data = active_fn()
+        except Exception:  # noqa: BLE001 - fail closed when live state is unknown
+            data = None
+        if isinstance(data, dict):
+            result = set(data)
+        elif isinstance(data, list):
+            result = {str(item) for item in data}
+    if result is None:
+        call = getattr(api_client, "call", None)
+        if callable(call):
+            try:
+                data = call("get", "/api/session/active", timeout=10)
+            except Exception:  # noqa: BLE001 - fail closed when live state is unknown
+                data = None
+            if isinstance(data, dict):
+                result = set(data)
+            elif isinstance(data, list):
+                result = {str(item) for item in data}
+    cache["sessions"] = result
+    return result
+
+
+def _session_live(api_client, session: str, cache: dict) -> bool | None:
+    active = _active_sessions(api_client, cache)
+    if active is not None:
+        return session in active
+    info_fn = getattr(api_client, "session", None)
+    if callable(info_fn):
+        try:
+            info = info_fn(session)
+        except Exception:  # noqa: BLE001 - unknown treatment blocks reaping
+            return None
+        if isinstance(info, dict):
+            return info.get("outcome") not in supervision.TERMINAL_OUTCOMES
+    return None
+
+
+def _save_manifest(path: Path, manifest: dict) -> None:
+    manifest["updated_at"] = tasklib.now()
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".task.", suffix=".json")
+    try:
+        with os.fdopen(fd, "w") as handle:
+            json.dump(manifest, handle, indent=2)
+            handle.write("\n")
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def _append_task_event(path: Path, event: dict) -> None:
+    payload = {"at": tasklib.now(), **event}
+    with (path.parent / "events.jsonl").open("a") as handle:
+        handle.write(json.dumps(payload) + "\n")
 
 
 def _age_seconds(lease: dict, now: float) -> float | None:
@@ -78,6 +172,160 @@ def _set_program_blocked(program_slug: str | None, quest_id: str | None, task: s
     return result
 
 
+def _scan_manifests(
+    root_path: Path,
+    *,
+    current: float,
+    stale_seconds: float,
+    covered_tasks: set[str],
+    covered_sessions: set[str],
+    api_factory,
+    dry_run: bool,
+) -> tuple[list[dict], list[dict], dict | None]:
+    actions: list[dict] = []
+    skipped: list[dict] = []
+    api_client = None
+    live_cache: dict = {}
+    stopped_sessions: set[str] = set()
+    for path in manifest_paths(root_path):
+        try:
+            manifest = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(manifest, dict):
+            continue
+        manifest = tasklib.migrate_manifest(manifest)
+        task = str(manifest.get("task") or path.parent.name)
+        if task in covered_tasks:
+            skipped.append({"manifest": str(path), "task": task, "reason": "covered by active lease"})
+            continue
+        units = manifest.get("units") or {}
+        if not isinstance(units, dict):
+            continue
+        for uid, unit in units.items():
+            if not isinstance(unit, dict) or unit.get("state") not in tasklib.ACTIVE_STATES:
+                continue
+            sessions = [
+                session
+                for session in _unit_sessions(manifest, str(uid), unit)
+                if session not in covered_sessions
+            ]
+            if not sessions:
+                skipped.append(
+                    {
+                        "manifest": str(path),
+                        "task": task,
+                        "unit": uid,
+                        "reason": "no uncovered recorded session",
+                    }
+                )
+                continue
+            age = _unit_age_seconds(manifest, unit, current)
+            if age is None or age <= stale_seconds:
+                skipped.append(
+                    {
+                        "manifest": str(path),
+                        "task": task,
+                        "unit": uid,
+                        "age_s": round(age, 1) if age is not None else None,
+                        "reason": "fresh manifest age",
+                    }
+                )
+                continue
+            if api_client is None:
+                try:
+                    api_client = (api_factory or agentapi.AgentApi)()
+                except Exception as error:  # noqa: BLE001 - report API startup failure
+                    skipped.append(
+                        {
+                            "manifest": str(path),
+                            "task": task,
+                            "unit": uid,
+                            "reason": f"api unavailable: {error}",
+                        }
+                    )
+                    continue
+            live: list[str] = []
+            for session in sessions:
+                state = _session_live(api_client, session, live_cache)
+                if state is None:
+                    skipped.append(
+                        {
+                            "manifest": str(path),
+                            "task": task,
+                            "unit": uid,
+                            "session": session,
+                            "reason": "session live check unavailable",
+                        }
+                    )
+                    continue
+                if state:
+                    live.append(session)
+            if not live:
+                skipped.append(
+                    {
+                        "manifest": str(path),
+                        "task": task,
+                        "unit": uid,
+                        "reason": "no live recorded session",
+                    }
+                )
+                continue
+            reason = (
+                f"watchdog reaped stale manifest unit {task}/{uid} "
+                f"(age={age:.1f}s, no active lease)"
+            )
+            reward = {
+                "source": "manifest",
+                "manifest": str(path),
+                "task": task,
+                "unit": uid,
+                "kind": "manifest-session",
+                "sessions": list(live),
+                "age_s": round(age, 1),
+                "action": "none",
+            }
+            if dry_run:
+                reward["action"] = "would_reap"
+                actions.append(reward)
+                continue
+            stops: list[dict] = []
+            for session in live:
+                if session in stopped_sessions:
+                    continue
+                try:
+                    stops.append(supervision.stop_session(api_client, session, reason))
+                except Exception as error:  # noqa: BLE001 - always report stop failures
+                    stops.append({"session": session, "errors": [str(error)]})
+                stopped_sessions.add(session)
+            reward["stop"] = stops
+            reward["action"] = "stopped_manifest_sessions"
+            unit["state"] = "blocked"
+            unit["note"] = reason[:300]
+            unit["ended_at"] = tasklib.now()
+            _save_manifest(path, manifest)
+            _append_task_event(
+                path,
+                {"type": "watchdog_stop", "unit": uid, "sessions": live, "reason": reason},
+            )
+            quest = manifest.get("quest") if isinstance(manifest.get("quest"), dict) else {}
+            if quest.get("program"):
+                try:
+                    reward.update(
+                        _set_program_blocked(
+                            str(quest.get("program")),
+                            str(quest.get("id") or ""),
+                            task,
+                            reason,
+                        )
+                    )
+                except Exception as error:  # noqa: BLE001 - always report cleanup failure
+                    reward["program_error"] = str(error)
+            actions.append(reward)
+            _record_event(root_path, {"type": "reap", **reward})
+    return actions, skipped, api_client
+
+
 def scan(
     root: Path | str | None = None,
     *,
@@ -92,6 +340,8 @@ def scan(
     current = time.time() if now is None else float(now)
     actions: list[dict] = []
     skipped: list[dict] = []
+    covered_tasks: set[str] = set()
+    covered_sessions: set[str] = set()
     api_client = None
     for path in lease_paths(root_path):
         try:
@@ -102,6 +352,12 @@ def scan(
             continue
         if lease.get("state") not in (None, "active", "running"):
             continue
+        kind = lease.get("kind")
+        if kind in ("run-child", "script", "program-supervisor") and lease.get("task"):
+            covered_tasks.add(str(lease["task"]))
+        session_marker = lease.get("session") or lease.get("lease_id")
+        if session_marker:
+            covered_sessions.add(str(session_marker))
         owner = lease.get("owner_pid")
         age = _age_seconds(lease, current)
         owner_dead = bool(owner) and not alive_fn(owner)
@@ -109,7 +365,6 @@ def scan(
         if not owner_dead and not stale_heartbeat:
             skipped.append({"lease": str(path), "reason": "owner alive and heartbeat fresh"})
             continue
-        kind = lease.get("kind")
         reward = {
             "lease": str(path),
             "kind": kind,
@@ -164,6 +419,19 @@ def scan(
         except FileNotFoundError:
             pass
         _record_event(root_path, {"type": "reap", **reward})
+    manifest_actions, manifest_skipped, manifest_api = _scan_manifests(
+        root_path,
+        current=current,
+        stale_seconds=stale_seconds,
+        covered_tasks=covered_tasks,
+        covered_sessions=covered_sessions,
+        api_factory=api_factory,
+        dry_run=dry_run,
+    )
+    if manifest_api is not None and api_client is None:
+        api_client = manifest_api
+    actions.extend(manifest_actions)
+    skipped.extend(manifest_skipped)
     return {"root": str(root_path), "actions": actions, "skipped": skipped}
 
 

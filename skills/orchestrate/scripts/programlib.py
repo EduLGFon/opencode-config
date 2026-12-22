@@ -267,6 +267,41 @@ def approve(slug: str, scope: str, note: str = "") -> dict:
 # --------------------------------------------------------------- status / next
 
 
+def set_quest_state(slug: str, qid: str, state: str, reason: str = "") -> dict:
+    if state not in ("skipped", "cancelled"):
+        raise ValueError("quest state must be skipped or cancelled")
+    program = load(slug)
+    quest = next((item for item in program.get("quests", []) if item.get("id") == qid), None)
+    if quest is None:
+        raise ValueError(f"unknown quest: {qid}")
+    if quest.get("state") == "done":
+        raise ProgramError(f"quest {qid} is done; cannot mark it {state}")
+    quest["state"] = state
+    quest["note"] = (reason or "").strip()[:300]
+    quest["ended_at"] = now()
+    quests = program.get("quests", [])
+    open_quests = [
+        item for item in quests if item.get("state") not in ("done", "skipped", "cancelled")
+    ]
+    if not open_quests:
+        program["state"] = "done"
+    elif program.get("state") == "blocked" and not any(
+        item.get("state") == "blocked" for item in quests
+    ):
+        program["state"] = "planned"
+    save(program)
+    append_event(slug, {"type": f"quest_{state}", "quest": qid, "reason": quest["note"]})
+    return quest
+
+
+def skip(slug: str, qid: str, reason: str = "") -> dict:
+    return set_quest_state(slug, qid, "skipped", reason)
+
+
+def cancel(slug: str, qid: str, reason: str = "") -> dict:
+    return set_quest_state(slug, qid, "cancelled", reason)
+
+
 def quest_short_line(program: dict, quest: dict) -> str:
     deps = ",".join(quest.get("depends_on") or [])
     extra = []
@@ -590,6 +625,14 @@ def write_stop_card(
     return {"path": str(path), "card": card}
 
 
+def _child_failure_detail(result: dict) -> str:
+    for key in ("stderr", "stdout"):
+        lines = [line.strip() for line in str(result.get(key) or "").splitlines() if line.strip()]
+        if lines:
+            return lines[-1][:240]
+    return ""
+
+
 def _run_quest(
     program: dict,
     quest: dict,
@@ -600,6 +643,7 @@ def _run_quest(
     pipeline_cmd: list[str] | None,
     child_soft_s: float,
     child_hard_s: float,
+    cleanup_worktrees: bool,
     api_factory,
     supervisor_touch=None,
 ) -> dict:
@@ -635,6 +679,8 @@ def _run_quest(
         ]
     if resume and "--resume" not in cmd:
         cmd.append("--resume")
+    if cleanup_worktrees and "--cleanup" not in cmd:
+        cmd.append("--cleanup")
     child_env = os.environ.copy()
     child_env["ORCHESTRATE_ROOT"] = str(tasklib.ROOT)
     child_env["ORCHESTRATE_HEARTBEAT"] = str(heartbeat)
@@ -682,6 +728,14 @@ def _run_quest(
         state, reason, final_sha = "blocked", str(result.get("reason") or "child timeout"), None
     else:
         state, reason, final_sha = _unit_outcome(manifest)
+        if state == "done" and result.get("exit") not in (0, None):
+            detail = _child_failure_detail(result)
+            suffix = f": {detail}" if detail else ""
+            state, reason, final_sha = (
+                "blocked",
+                f"pipeline exited {result.get('exit')}{suffix}",
+                None,
+            )
 
     handoff = build_handoff(program, quest, manifest, state, reason if state != "done" else "")
     quest["handoff"] = str(quest_dir(program["program"], quest["id"]) / "handoff.json")
@@ -756,6 +810,7 @@ class ProgramRunner:
         pipeline_cmd: list[str] | None = None,
         child_soft_s: float | None = None,
         child_hard_s: float | None = None,
+        cleanup: bool = False,
         api_factory=agentapi.AgentApi,
     ) -> None:
         self.slug = slug
@@ -763,6 +818,7 @@ class ProgramRunner:
         self.continue_independent = continue_independent
         self.max_concurrency = max(1, int(max_concurrency))
         self.pipeline_cmd = pipeline_cmd
+        self.cleanup = bool(cleanup)
         self.child_soft_s = float(
             child_soft_s
             if child_soft_s is not None
@@ -889,6 +945,7 @@ class ProgramRunner:
                     pipeline_cmd=self.pipeline_cmd,
                     child_soft_s=self.child_soft_s,
                     child_hard_s=self.child_hard_s,
+                    cleanup_worktrees=self.cleanup,
                     api_factory=self.api_factory,
                     supervisor_touch=self._lease_touch,
                 )

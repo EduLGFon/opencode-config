@@ -9,7 +9,9 @@ Standard library only; auth and service discovery come from `opencode api`.
 from __future__ import annotations
 
 import json
+import selectors
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -117,8 +119,16 @@ class AgentApi:
             "post", f"/api/session/{session}/prompt", data={"text": text}
         )
 
-    def wait_event(self, session: str) -> None:
-        """Fallback wait on the session.idle event stream."""
+    def wait_event(
+        self,
+        session: str,
+        timeout: float | None = None,
+        *,
+        timeout_s: float | None = None,
+    ) -> None:
+        """Bounded legacy wait on the session.idle event stream."""
+        limit = timeout if timeout is not None else timeout_s
+        limit = 60.0 if limit is None else float(limit)
         cmd = [
             "opencode",
             "api",
@@ -142,20 +152,37 @@ class AgentApi:
             if not isinstance(active, dict) or session not in active:
                 return
             assert proc.stdout is not None
-            for line in proc.stdout:
-                line = line.strip()
-                if not line.startswith("data: "):
-                    continue
-                try:
-                    payload = json.loads(line[6:])
-                except json.JSONDecodeError:
-                    continue
-                if (
-                    payload.get("type") == "session.idle"
-                    and (payload.get("data") or {}).get("sessionID") == session
-                ):
-                    return
-            raise ApiError("event stream ended before the session went idle")
+            selector = selectors.DefaultSelector()
+            selector.register(proc.stdout, selectors.EVENT_READ)
+            deadline = time.monotonic() + max(0.0, limit)
+            try:
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise supervision.SessionStalled(
+                            f"event stream for session {session} exceeded {limit:.0f}s",
+                            session=session,
+                        )
+                    ready = selector.select(timeout=remaining)
+                    if not ready:
+                        continue
+                    line = proc.stdout.readline()
+                    if not line:
+                        raise ApiError("event stream ended before the session went idle")
+                    line = line.strip()
+                    if not line.startswith("data: "):
+                        continue
+                    try:
+                        payload = json.loads(line[6:])
+                    except json.JSONDecodeError:
+                        continue
+                    if (
+                        payload.get("type") == "session.idle"
+                        and (payload.get("data") or {}).get("sessionID") == session
+                    ):
+                        return
+            finally:
+                selector.close()
         finally:
             if proc.stdout is not None:
                 proc.stdout.close()

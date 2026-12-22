@@ -108,6 +108,32 @@ class WatchTests(unittest.TestCase):
         proc, _payload = self.run_watch("--at", AT, "--stall-factor", "2")
         self.assertEqual(proc.returncode, 2, proc.stderr)
 
+    def test_active_lease_progress_overlays_wall_clock_bounds(self) -> None:
+        self.write_manifest(started_at="2026-11-17T17:20:00Z", effort="low")
+        lease_dir = self.root / "demo" / "leases"
+        lease_dir.mkdir(parents=True)
+        lease = {
+            "kind": "session",
+            "task": "demo",
+            "unit": "u1",
+            "state": "active",
+            "last_progress_at": "2026-11-17T17:58:00Z",
+            "heartbeat_at": "2026-11-17T17:59:30Z",
+        }
+        (lease_dir / "ses_u1.json").write_text(json.dumps(lease))
+        proc, payload = self.run_watch("--at", AT)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        row = payload["status"]["units"][0]
+        self.assertTrue(row["lease_active"])
+        self.assertEqual(row["lease_age_min"], 2.0)
+        self.assertEqual(row["elapsed_min"], 2.0)
+        lease.pop("last_progress_at")
+        lease["started_at"] = "2026-11-17T17:20:00Z"
+        lease.pop("heartbeat_at")
+        (lease_dir / "ses_u1.json").write_text(json.dumps(lease))
+        proc, _payload = self.run_watch("--at", AT)
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+
     def test_rate_limit_429_attention(self) -> None:
         calls = [
             {

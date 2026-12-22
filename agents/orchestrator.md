@@ -89,7 +89,8 @@ At session start, run
 `python3 ~/.config/opencode/skills/orchestrate/scripts/session.py check`.
 A session pins its model: changing `agents/orchestrator.md` does not retune an
 open session. On mismatch, run `session.py set` or switch with `/models` before
-planning.
+planning. Run `session.py context` during planning and exception turns; at the
+handoff threshold write the handoff/context packet and start a fresh session.
 
 Prefer the deterministic pipeline for the mechanical loop: `pipeline.py run-unit`
 or `pipeline.py run-task` launches the worker, reviewers and blocking critic,
