@@ -24,3 +24,9 @@ Date: 2026-12-22
 Decision: New task manifests and programs default to `policy.critic: advisory`. `required` is opt-in for risk units or quests with a recorded spec; `off` still skips the critic.
 Reason: In the first full run (fracttal-prod-followups, 4 critic calls) the critic produced no blocker/major the reviewer had not already flagged; its single FAIL was a severity bump of a reviewer minor, contradicted by a second critic on the same SHA. It added about 44 minutes of wall time and duplicated reviewer findings.
 Consequences: Advisory critic still runs after reviewers PASS, records blockers/majors as `follow_ups`, and never blocks merge on verdict; operational failures (stall, no family, missing report) still block. Existing explicit `required` manifests are unchanged; v1 migration stays `off`. Supersedes D02.
+
+## D05 Role contract enforcement and observability
+Date: 2026-12-22
+Decision: Verify the worker contract before review (clean tree, HEAD = reported SHA, new SHA after fixes) and repair violations by re-prompting the worker. Role selection skips families cooling down from quota, rate-limit, usage-limit or unavailable errors. Reviewer and critic FAIL require a blocker or major; reviewer briefs scope acceptance checks by risk; critic briefs list reviewer findings and require novel gaps only. Verdicts store compact findings and counts, `status --json` reports role metrics, orchestrator may launch critic, `agents/explore.md` owns read-only exploration, and agent defaults must be free tier 0/1.
+Reason: Run evidence showed dirty worker reports, repeated quota errors, duplicate critic findings and long review loops; prompts alone did not enforce these boundaries.
+Consequences: Pipeline repairs or blocks contract violations before spending review calls; rate-limited families are skipped automatically; `utility` stays manual-flow only; `required` critic without a quest spec warns.

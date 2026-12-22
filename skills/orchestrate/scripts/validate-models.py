@@ -3,6 +3,7 @@
 
 Checks:
 - every model row in references/models.md exists on its expected provider
+- every agent default exists, has a listed variant and uses a free policy-safe tier
 - SKILL.md contains no model IDs (single source of truth)
 - warns about catalog models missing from the reference and a stale date
 
@@ -19,6 +20,8 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+
+from task_models import model_tier
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
 MODELS_MD = SKILL_DIR / "references" / "models.md"
@@ -108,6 +111,38 @@ def reference_date() -> dt.date | None:
     return dt.date.fromisoformat(match.group(1))
 
 
+def validate_agent_rows(
+    live: dict[str, set[str]], variants: dict[tuple[str, str], set[str]]
+) -> list[str]:
+    errors: list[str] = []
+    for name, provider, model, variant in agent_model_rows():
+        if provider not in PROVIDERS:
+            errors.append(
+                f"{name}: provider `{provider}` is not one of {sorted(PROVIDERS)}"
+            )
+            continue
+        if model not in live.get(provider, set()):
+            errors.append(f"{name}: `{provider}/{model}` is not in the live catalog")
+            continue
+        allowed = variants.get((provider, model))
+        if variant and allowed is not None and variant not in allowed:
+            errors.append(
+                f"{name}: variant `{variant}` is not listed for "
+                f"`{provider}/{model}` in references/models.md"
+            )
+        tier = model_tier(f"{provider}/{model}")
+        if tier is None:
+            errors.append(
+                f"{name}: `{provider}/{model}` is missing from the tier tables in references/models.md"
+            )
+        elif tier not in (0, 1):
+            errors.append(
+                f"{name}: agent default `{provider}/{model}` is tier {tier} paid; "
+                "use a free policy-safe default"
+            )
+    return errors
+
+
 def main() -> int:
     strict = "--strict" in sys.argv
     live = live_models()
@@ -134,21 +169,7 @@ def main() -> int:
 
     variants = reference_variants()
     agent_rows = agent_model_rows()
-    for name, provider, model, variant in agent_rows:
-        if provider not in PROVIDERS:
-            errors.append(
-                f"{name}: provider `{provider}` is not one of {sorted(PROVIDERS)}"
-            )
-            continue
-        if model not in live.get(provider, set()):
-            errors.append(f"{name}: `{provider}/{model}` is not in the live catalog")
-            continue
-        allowed = variants.get((provider, model))
-        if variant and allowed is not None and variant not in allowed:
-            errors.append(
-                f"{name}: variant `{variant}` is not listed for "
-                f"`{provider}/{model}` in references/models.md"
-            )
+    errors.extend(validate_agent_rows(live, variants))
 
     verified = reference_date()
     if verified is None:

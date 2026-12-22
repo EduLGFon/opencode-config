@@ -83,8 +83,11 @@ def render_reviewer(ctx: dict) -> str:
             "  findings.",
             "- Account for every changed file and every acceptance criterion; an unexamined",
             "  changed file blocks PASS.",
+            "- One complete pass: report every substantiated blocker and major you can identify;",
+            "  do not hold findings for a later round.",
             "- Classify findings: blocker (wrong result, security, data loss, acceptance failure),",
             "  major (bug, regression, missing requirement or production cost trap),",
+            "  minor (test or evidence gap that does not block),",
             "  nit (a small clarity or maintainability nudge, never formatting).",
             "- Treat pre-existing issues outside the diff as follow-ups, not failures.",
             "",
@@ -94,7 +97,13 @@ def render_reviewer(ctx: dict) -> str:
         )
     )
     if ctx["acceptance"]:
-        lines.extend(f"- {item} must exit 0." for item in ctx["acceptance"])
+        if ctx["reviews_needed"] > 1:
+            lines.extend(f"- {item} must exit 0." for item in ctx["acceptance"])
+        else:
+            lines.extend(
+                f"- {item} (verify against the diff and worker evidence; run it only if the review scope calls for it)"
+                for item in ctx["acceptance"]
+            )
     else:
         lines.append("- (none recorded; verify the objective directly from the diff)")
     lines.extend(
@@ -109,7 +118,8 @@ def render_reviewer(ctx: dict) -> str:
             "",
             "Report:",
             f"Line 1: {STATUS_TEXT[ctx['role']]}.",
-            "PASS requires all commands green and no blocker or major finding.",
+            "PASS requires your commands green and no blocker or major finding;",
+            "a FAIL report needs at least one blocker or major finding.",
             "Then: the reviewed SHA, every command with its exit code, findings by severity with",
             "file:line, acceptance evidence, flaky reruns, and out-of-scope follow-ups.",
             "",
@@ -130,6 +140,19 @@ def render_critic(ctx: dict) -> str:
         quest_lines.append(f"Reviewer PASS report: {ctx['reviewer_report']}")
     else:
         quest_lines.append("Reviewer PASS report: (not recorded; assume correctness passed)")
+    findings = ctx.get("reviewer_findings") or []
+    if findings:
+        quest_lines.append(
+            "Reviewer findings already reported (do not repeat these; report only novel gaps or contradictions):"
+        )
+        for finding in findings[:20]:
+            location = ""
+            if finding.get("file"):
+                location = f" {finding['file']}:{finding.get('line', 0)}"
+            message = str(finding.get("message") or "").replace("\n", " ")[:240]
+            quest_lines.append(f"- {finding.get('severity')}{location}: {message}")
+    else:
+        quest_lines.append("Reviewer findings already reported: (none or report unavailable)")
     lines = [
         f"# Critic brief: {ctx['task']} / {ctx['unit']}",
         "",
@@ -165,6 +188,8 @@ def render_critic(ctx: dict) -> str:
             "  BLOCKED; do not run a non-independent critique.",
             "- Read the quest spec and context packet when present; inspect the diff",
             f"  {ctx['base']}..{ctx['worker_sha']} and the changed files. Do not trust the implementer's report.",
+            "- Compare against the reviewer report and findings; do not repeat findings already reported.",
+            "  Report only novel gaps, contradictions, or unexamined risks.",
             "- Critique only these dimensions: quest intent fit, design and integration with existing",
             "  patterns/contracts, hidden assumptions and edge cases, security/privacy/UX risk,",
             "  scope discipline and unnecessary complexity, and evidence gaps left by the reviewer.",
@@ -177,9 +202,10 @@ def render_critic(ctx: dict) -> str:
             "- Do not request new features or scope outside the quest; record those as follow-ups.",
             "- Pre-existing issues outside the diff are follow-ups, not failures.",
             "- Classify each finding: blocker (breaks quest intent, security, data loss, wrong design",
-            "  with immediate production cost), major (design flaw or missing requirement that will",
-            "  cause rework), minor or nit (advisory). Optional category: objective, design, scope,",
-            "  risk, evidence, maintainability.",
+            "  with immediate production cost), major (concrete failure, regression, or missing",
+            "  requirement with a named consequence), minor or nit (advisory). Dead code, speculative",
+            "  abstraction or duplication is minor unless it causes a concrete failure or contract",
+            "  cost. Optional category: objective, design, scope, risk, evidence, maintainability.",
             "- PASS requires zero blockers and zero majors. FAIL requires at least one blocker or major.",
             "",
             "Acceptance:",

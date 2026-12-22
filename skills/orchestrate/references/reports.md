@@ -50,9 +50,9 @@ block. Do not split it across blocks and do not wrap it in another object.
 Findings use `blocker`, `major`, `minor` or `nit`; each needs `message` and should
 carry `file` and `line` when possible. Critic findings may add an optional
 `category` (objective, design, scope, risk, evidence, maintainability). A PASS
-requires zero blockers and zero majors. Critic FAIL requires at least one blocker
-or major. A DONE requires every command to exit 0 and every acceptance item to
-pass.
+requires zero blockers and zero majors. Reviewer and critic FAIL require at least
+one blocker or major. A DONE requires every command to exit 0 and every
+acceptance item to pass.
 
 ### Status semantics
 
@@ -62,7 +62,8 @@ pass.
   conflict. Never commit a partial guess.
 - Worker `NO-OP`: the objective was already satisfied; no diff is expected.
 - Reviewer `PASS`: independent review with green commands and no blocker/major.
-- Reviewer `FAIL`: at least one blocker or major, or a failed check.
+- Reviewer `FAIL`: at least one blocker or major finding; failing commands are
+  included in the evidence.
 - Reviewer `BLOCKED`: independence or environment failure. Never count as PASS.
 - Critic `PASS`: quest intent/design review with no blocker or major. Critic
   `FAIL`: at least one concrete blocker or major; minor/nit are advisory.
@@ -109,7 +110,10 @@ call with model/tier/tokens/cost, and advances the unit:
 
 The latest report per role is authoritative. A report for an older SHA never
 counts toward a PASS. Critic verdicts also require the reviewed SHA and role
-`critic`; both verdict roles are stored together in `unit.verdicts`.
+`critic`; both verdict roles are stored together in `unit.verdicts`. Each verdict
+stores compact `findings` and `finding_counts`; `task.py status --json` includes
+`roles` metrics with per-role calls/outcomes, findings by severity and category,
+first PASS round, and critic novel versus duplicate findings.
 
 ## Independence
 

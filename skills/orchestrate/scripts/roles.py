@@ -55,6 +55,7 @@ ROLE_SPECS: dict[str, RoleSpec] = {
         family_required=True,
         commands_required=True,
         acceptance_required=True,
+        fail_requires_blocking_finding=True,
         successful_status="PASS",
     ),
     "critic": RoleSpec(

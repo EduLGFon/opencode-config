@@ -40,6 +40,7 @@ from pipeline_support import (
     check_launch,
     check_model_policy,
     choose_critic,
+    cooling_families,
     choose_implementer,
     choose_reviewer,
     default_brief_builder,
@@ -144,8 +145,12 @@ class Pipeline(LifecycleMixin, SessionSupervisionMixin, RolesMixin, FixMixin):
         exclude = list(exclude or [])
         critic_exclude: list[str] = []
         if report is not None:
+            previous_sha = self.store.load()["units"][uid].get("worker_sha")
             resumed, switched = self.fix_worker(uid, report, resumed, switched)
             fixed()
+            self.ensure_worker_contract(uid, previous_sha=previous_sha)
+        else:
+            self.ensure_worker_contract(uid)
         while rounds < self.max_rounds:
             manifest = self.store.load()
             unit = manifest["units"][uid]
@@ -161,10 +166,12 @@ class Pipeline(LifecycleMixin, SessionSupervisionMixin, RolesMixin, FixMixin):
                     exclude = review.get("exclude", exclude)
                     if rounds >= self.max_rounds:
                         break
+                    previous_sha = self.store.load()["units"][uid].get("worker_sha")
                     resumed, switched = self.fix_worker(
                         uid, review["report"], resumed, switched
                     )
                     fixed()
+                    self.ensure_worker_contract(uid, previous_sha=previous_sha)
                     continue
             manifest = self.store.load()
             unit = manifest["units"][uid]
@@ -175,10 +182,12 @@ class Pipeline(LifecycleMixin, SessionSupervisionMixin, RolesMixin, FixMixin):
                     critic_exclude = critique.get("exclude", critic_exclude)
                     if rounds >= self.max_rounds:
                         break
+                    previous_sha = self.store.load()["units"][uid].get("worker_sha")
                     resumed, switched = self.fix_worker(
                         uid, critique["report"], resumed, switched
                     )
                     fixed()
+                    self.ensure_worker_contract(uid, previous_sha=previous_sha)
                     continue
             ok, output = self.gate_runner(self.task, uid)
             if not ok:

@@ -35,6 +35,7 @@ class LifecycleMixin:
         gate_runner=None,
         integrator_factory=None,
         owner_gate=None,
+        contract_checker=None,
         max_rounds: int = 3,
         lock: bool = True,
         cleanup: bool = False,
@@ -47,6 +48,7 @@ class LifecycleMixin:
         self.gate_runner = gate_runner or default_gate_runner
         self.integrator_factory = integrator_factory or default_integrator_factory
         self.owner_gate = owner_gate or default_owner_gate
+        self.contract_checker = contract_checker
         self.max_rounds = max_rounds
         self.lock = lock
         self.cleanup = cleanup

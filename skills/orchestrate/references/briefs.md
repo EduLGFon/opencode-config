@@ -66,8 +66,9 @@ Constraints:
 - Do not merge the integration target into your branch. The orchestrator rebases.
 - If you need a file outside your owned paths, or a contract must change, stop and
   report BLOCKED instead of expanding scope.
-- Before reporting DONE, `git status --porcelain` must be empty and you must
-  report the HEAD SHA.
+- Before reporting DONE, re-read your diff against the objective and map every
+  behavior change to a test or explicit manual evidence in your report;
+  `git status --porcelain` must be empty and you must report the HEAD SHA.
 - If the objective is already satisfied with no changes, report NO-OP.
 - If BLOCKED, do not commit a partial guess.
 
@@ -144,7 +145,9 @@ Do:
 - Normal-risk units: review the diff only. Do not run the full suite by default; run
   the changed tests and their nearest dependants, and a format/lint check scoped to
   the changed files where the tool supports it. Widen to a package or full suite only
-  when a changed shared file can affect it, and say why in the report.
+  when a changed shared file can affect it, and say why in the report. Verify
+  acceptance criteria against the diff and worker evidence; run a listed command
+  only if the review scope calls for it.
 - Risk units (security, persistent-data, public-api): run the full build, format
   (check mode), lint/analyze and full test suite.
 - Treat a behavior change without a new test or explicit manual acceptance
@@ -159,8 +162,9 @@ Do:
 - Classify findings: blocker (wrong result, security, data loss, acceptance
   failure), major (bug, regression, missing requirement), minor (quality, no
   behavior change), nit (style).
-- Report all blockers and majors. Cap minors at 5 and nits at 5; put the rest in
-  follow-ups.
+- Report all blockers and majors in one complete pass; do not hold findings for
+  a later round. Cap minors at 5 and nits at 5; put the rest in follow-ups.
+- A FAIL report requires at least one blocker or major finding.
 - Treat pre-existing issues outside the diff as follow-ups, not failures.
 
 Report:
@@ -170,7 +174,8 @@ unavailable.
 Then: the reviewed SHA, every command and its exit code, findings by severity
 with file:line, acceptance evidence, flaky reruns, and out-of-scope follow-ups.
 Last: the structured JSON report from `references/reports.md`.
-PASS requires all commands to pass and no blocker or major finding.
+PASS requires your commands to pass and no blocker or major finding; a FAIL
+report needs at least one blocker or major finding.
 ```
 
 For risk units, launch two reviewers from two distinct families other than the
@@ -182,24 +187,28 @@ current SHA.
 ## Critic brief
 
 `plan.py brief --role critic` renders the critic brief from the manifest, including
-the quest spec path/objective, unit acceptance and the latest reviewer report
-path. The critic runs after all required reviewers PASS for the same SHA and is
-read-only like the reviewer.
+the quest spec path/objective, unit acceptance, the latest reviewer report path
+and the reviewer findings list already reported. The critic runs after all
+required reviewers PASS for the same SHA and is read-only like the reviewer.
 
 ```text
 Critique this implementation read-only. Do not edit files.
 The reviewer already checked correctness, tests and acceptance.
 Decide whether this is the right implementation for the quest before merge.
 
-Quest spec: <path>
+Quest spec: <path or "(not recorded; limit intent fit to objective and context)">
+Reviewer findings already reported: <list or none; do not repeat these>
 Reviewed SHA: <sha>
 Implementer family: <family>
 
 Inspect the diff and changed files. Critique quest intent fit, design/contracts,
 hidden assumptions/edge cases, security/privacy/UX risk, scope discipline and
-evidence gaps. No style, naming or formatting findings. No new features; record
-those as follow-ups. PASS requires zero blockers and zero majors. FAIL requires
-at least one blocker or major with file:line and concrete consequence.
+evidence gaps. Compare against the reviewer report; report only novel gaps,
+contradictions or unexamined risks. No style, naming or formatting findings. Dead
+code, speculative abstraction or duplication is minor unless it causes a concrete
+failure or contract cost. No new features; record those as follow-ups. PASS
+requires zero blockers and zero majors. FAIL requires at least one blocker or
+major with file:line and concrete consequence.
 Commands and acceptance are optional; run targeted checks only to verify a
 specific concern. Last: the structured JSON critic report from
 `references/reports.md`.
@@ -234,6 +243,9 @@ Report:
 Last: the structured JSON explore report from `references/reports.md`.
 ```
 
+The custom `agents/explore.md` agent owns the read-only, secret-deny and
+file-budget prompt; the brief adds the task questions and report contract.
+
 ## Utility brief
 
 ```text
@@ -257,6 +269,9 @@ If you changed files, commit them using the global `user.name` and `user.email`
 Report: commands run, output, files touched, HEAD SHA and status.
 Last: the structured JSON utility report from `references/reports.md`.
 ```
+
+`utility` is manual-flow only: the pipeline always resumes the worker with review
+findings; the orchestrator assigns narrow mechanical fixes to utility by hand.
 
 ## Report handling
 

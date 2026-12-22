@@ -80,8 +80,10 @@ First run `pwd`. Every shell call must target the worktree: pass
 Do not rely on the session's default directory.
 
 Commit all intended files in the worktree with a clear message. Before reporting
-DONE, `git status --porcelain` must be empty and you must report the HEAD SHA.
-Report NO-OP if the objective is already satisfied with no changes. Never push.
+DONE, re-read your diff against the objective and map every behavior change to a
+test or explicit manual evidence in your report; `git status --porcelain` must be
+empty and HEAD must equal the SHA you report. Report NO-OP if the objective is
+already satisfied with no changes. Never push.
 If you need a file outside your owned paths, or a contract must change, stop and
 report BLOCKED instead of expanding scope or committing a partial guess. Do not
 report DONE with uncommitted intended work.

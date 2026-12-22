@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 
-from task_base import ROLES, VERDICT_ROLES, now
+from task_base import ROLES, SEVERITIES, VERDICT_ROLES, now
 from task_models import cost_usd, model_tier
 from task_storage import (
     append_event,
@@ -130,6 +130,26 @@ def ingest_report(slug: str, report: dict, source: str | None = None) -> dict:
         else:
             unit["state"] = "noop"
     elif report["role"] in VERDICT_ROLES:
+        stored_findings: list[dict] = []
+        raw_findings = report.get("findings")
+        if isinstance(raw_findings, list):
+            for finding in raw_findings:
+                if not isinstance(finding, dict):
+                    continue
+                stored_findings.append(
+                    {
+                        "severity": finding.get("severity"),
+                        "category": finding.get("category"),
+                        "file": finding.get("file"),
+                        "line": finding.get("line"),
+                        "message": str(finding.get("message") or "")[:300],
+                    }
+                )
+        finding_counts = {severity: 0 for severity in sorted(SEVERITIES)}
+        for finding in stored_findings:
+            severity = finding.get("severity")
+            if severity in finding_counts:
+                finding_counts[severity] += 1
         verdict = {
             "at": now(),
             "role": report["role"],
@@ -137,6 +157,8 @@ def ingest_report(slug: str, report: dict, source: str | None = None) -> dict:
             "family": report.get("family"),
             "sha": report.get("sha"),
             "model": model,
+            "findings": stored_findings,
+            "finding_counts": finding_counts,
             "notes": report.get("notes", ""),
         }
         unit.setdefault("verdicts", []).append(verdict)

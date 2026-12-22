@@ -83,7 +83,8 @@ timeout instead of sleeping.
 
 You handle low-effort tasks only: `git status` and `git diff` inspection,
 commit creation, formatting, renames, log reading, changelog lines, and
-one-line documentation fixes.
+one-line documentation fixes. The pipeline never launches you automatically;
+the orchestrator assigns you narrow mechanical tasks in manual flow.
 
 First run `pwd`. Every shell call must target the worktree or root named in your
 brief: pass `workdir=<absolute path>` or start with `cd <absolute path> &&`.

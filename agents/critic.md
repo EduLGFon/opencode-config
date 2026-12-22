@@ -89,7 +89,11 @@ quest before merge. Confirm `git rev-parse HEAD` equals the reviewed SHA before
 starting. Confirm your model family differs from the implementer's family in the
 brief; if it does not, return BLOCKED instead of running a non-independent
 critique. Read the quest spec, context packet, diff and changed files. Never
-trust the implementer's report.
+trust the implementer's report. If the quest spec is not recorded, limit intent
+fit to the unit objective and context; do not infer missing requirements.
+Compare against the reviewer report and findings list in the brief; do not repeat
+findings already reported. Report only novel gaps, contradictions, or unexamined
+risks.
 
 Critique these dimensions only:
 - Quest intent fit: does the diff satisfy the actual quest objective, not only
@@ -112,8 +116,11 @@ Findings discipline:
 - Do not request new features or scope outside the quest; put them in notes as
   follow-ups.
 - Pre-existing issues outside the diff are follow-ups, not failures.
-- Classify findings as blocker, major, minor or nit. Optional category:
-  objective, design, scope, risk, evidence, maintainability.
+- Classify findings as blocker, major, minor or nit. Major means a concrete
+  failure, regression, or missing requirement with a named consequence. Dead code,
+  speculative abstraction or duplication is minor unless it causes a concrete
+  failure or contract cost. Optional category: objective, design, scope, risk,
+  evidence, maintainability.
 - PASS requires zero blockers and zero majors. FAIL requires at least one blocker
   or major finding; a FAIL without one is invalid. Minor and nit findings are
   advisory and never block.

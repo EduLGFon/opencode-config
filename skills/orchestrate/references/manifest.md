@@ -102,7 +102,7 @@ retroactively blocked. New manifests are v2 with `critic: advisory` by default.
 | Field | Meaning |
 | --- | --- |
 | `target` | Product repo, integration ref and the start SHA. Worktrees must branch from it. |
-| `policy` | `default` (tiers 0-1, `max_tier` 1) or `tier2-only` (`max_tier` 2); `critic` is `required`, `advisory` (default) or `off`; `max_tier` and `allow_free` are derived and validated. Tier 2/3 under `default` need a recorded owner approval. |
+| `policy` | `default` (tiers 0-1, `max_tier` 1) or `tier2-only` (`max_tier` 2); `critic` is `required`, `advisory` (default) or `off`; `required` without a recorded quest spec emits a validation warning. `max_tier` and `allow_free` are derived and validated. Tier 2/3 under `default` need a recorded owner approval. |
 | `quest` | Optional program/quest metadata (id, program, spec path, objective) used by critic briefs and handoffs. |
 | `budget` | Optional USD ceiling. `spent_usd` is computed from recorded calls and model prices. |
 | `approvals` | Owner decisions with scope: tier 2/3, policy lift, force removal, non-git work. |
@@ -111,7 +111,7 @@ retroactively blocked. New manifests are v2 with `critic: advisory` by default.
 | `rebased_sha`, `revert_sha` | Pipeline integration trace: the rebased tip merged, and the revert commit when a post-merge smoke failed. |
 | `target.final_sha` | The target tip after the last merge or revert. |
 | `calls` | Every model invocation or resume, free or paid, with outcome and tokens. Outcomes include `DONE`, `BLOCKED`, `NO-OP`, `PASS`, `FAIL`, `error`, `interrupted`, `flaky`, `stalled`. Every rate-limit error must be recorded (via `report`, `task.py call --error` or `task.py rate-limit`) or cooldowns go blind. |
-| `verdicts` | Role-tagged entries for reviewer and critic. PASS counts only for the current worker SHA and a family different from the implementer's; reviewers need distinct families. The critic PASS is required before `passed` when `policy.critic` is `required`; under `advisory`, critic blockers/majors are recorded in `follow_ups`. |
+| `verdicts` | Role-tagged entries for reviewer and critic with compact `findings` and `finding_counts`. PASS counts only for the current worker SHA and a family different from the implementer's; reviewers need distinct families. The critic PASS is required before `passed` when `policy.critic` is `required`; under `advisory`, critic blockers/majors are recorded in `follow_ups`. |
 | `reports` | Relative paths of structured reports; the latest per role is authoritative. |
 
 ## Unit states
@@ -184,7 +184,9 @@ before a report exists.
 
 ## Status and watch
 
-`task.py status` prints units, elapsed time, review and critic progress and spend.
+`task.py status` prints units, elapsed time, review and critic progress and spend;
+`--json` also includes `roles` metrics (calls/outcomes, findings, rounds, critic
+novel/duplicate findings).
 `scripts/watch.py` adds ledger stall, rate-limit, fan-out and budget exit codes
 and next-action suggestions as a secondary check. Autonomous stall handling is in
 `supervision.py`, `program.py run` and `watchdog.py`; `supervise.py` shows live

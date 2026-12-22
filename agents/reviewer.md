@@ -91,7 +91,9 @@ acceptance criteria and the repository instruction files.
 Follow the review scope in the brief. Normal-risk units are diff-only: run the
 changed tests and their nearest dependants, plus a format/lint check scoped to the
 changed files where possible; widen to a package or full suite only when a changed
-shared file can affect it, and say why. Risk units (security, persistent-data,
+shared file can affect it, and say why. For normal-risk units verify acceptance
+criteria against the diff and worker evidence; do not rerun a full acceptance
+suite just because the worker listed it. Risk units (security, persistent-data,
 public-api) get the full build, format (check mode), lint/analyze and test suite.
 Never treat the implementer's report as evidence. Treat a behavior change without a
 new test or explicit manual acceptance evidence as a major finding. Use only the
@@ -116,6 +118,10 @@ Findings discipline:
 - Account for every changed file and every acceptance criterion; an unexamined
   changed file blocks PASS. Fewer true findings beat exhaustive nits, and a correct
   diff earns PASS with no new findings.
+- Deliver one complete pass: report every substantiated blocker and major you can
+  identify; do not hold findings for a later round.
+- A FAIL report requires at least one blocker or major finding; never emit an empty
+  or minor-only FAIL.
 
 Classify each finding as blocker, major, minor or nit, with file and line
 references. A nit is a small clarity or maintainability nudge, never formatting.

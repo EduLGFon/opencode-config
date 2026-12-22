@@ -3,12 +3,15 @@
 
 from __future__ import annotations
 
+import difflib
+import re
 from datetime import datetime, timedelta, timezone
 
 from task_base import (
     ACTIVE_STATES,
     EFFORT_MINUTES,
     RATE_RE,
+    ROLES,
     TERMINAL_STATES,
     minutes_since,
     parse_time,
@@ -134,6 +137,98 @@ def _critic_cell(mode: str, unit: dict) -> str:
     return "off"
 
 
+def _normalize_finding_text(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", value.lower()).strip()
+
+
+def _finding_duplicate(finding: dict, others: list[dict]) -> bool:
+    message = _normalize_finding_text(str(finding.get("message") or ""))
+    if not message:
+        return False
+    file_value = str(finding.get("file") or "")
+    for other in others:
+        other_message = _normalize_finding_text(str(other.get("message") or ""))
+        if not other_message:
+            continue
+        if message == other_message:
+            return True
+        if file_value and str(other.get("file") or "") == file_value:
+            if message in other_message or other_message in message:
+                return True
+            if difflib.SequenceMatcher(None, message, other_message).ratio() >= 0.6:
+                return True
+    return False
+
+
+def role_metrics(manifest: dict) -> dict:
+    roles: dict[str, dict] = {}
+    for role in sorted(ROLES):
+        roles[role] = {
+            "calls": 0,
+            "outcomes": {},
+            "verdicts": 0,
+            "pass": 0,
+            "fail": 0,
+            "blocked": 0,
+            "findings": {severity: 0 for severity in ("blocker", "major", "minor", "nit")},
+            "categories": {},
+            "novel_findings": 0,
+            "duplicate_findings": 0,
+        }
+    for call in manifest.get("calls", []):
+        role = call.get("role")
+        if role not in roles:
+            continue
+        roles[role]["calls"] += 1
+        outcome = str(call.get("outcome") or "unknown")
+        roles[role]["outcomes"][outcome] = roles[role]["outcomes"].get(outcome, 0) + 1
+    unit_rows: dict[str, dict] = {}
+    for uid, unit in (manifest.get("units") or {}).items():
+        row = {"verdicts": {}, "first_pass_round": {}}
+        for role in ("reviewer", "critic"):
+            verdicts = unit_verdicts(unit, role)
+            row["verdicts"][role] = len(verdicts)
+            first_pass = None
+            for index, verdict in enumerate(verdicts, start=1):
+                roles[role]["verdicts"] += 1
+                state = str(verdict.get("verdict") or "").lower()
+                if state in ("pass", "fail", "blocked"):
+                    roles[role][state] += 1
+                if first_pass is None and state == "pass":
+                    first_pass = index
+                for finding in verdict.get("findings") or []:
+                    if not isinstance(finding, dict):
+                        continue
+                    severity = str(finding.get("severity") or "")
+                    if severity in roles[role]["findings"]:
+                        roles[role]["findings"][severity] += 1
+                    category = str(finding.get("category") or "uncategorized")
+                    roles[role]["categories"][category] = (
+                        roles[role]["categories"].get(category, 0) + 1
+                    )
+            row["first_pass_round"][role] = first_pass
+            if role == "critic":
+                reviewers_by_sha: dict[str, list[dict]] = {}
+                for verdict in unit_verdicts(unit, "reviewer"):
+                    sha = str(verdict.get("sha") or "")
+                    reviewers_by_sha.setdefault(sha, []).extend(
+                        finding
+                        for finding in verdict.get("findings") or []
+                        if isinstance(finding, dict)
+                    )
+                for verdict in verdicts:
+                    reviewer_findings = reviewers_by_sha.get(str(verdict.get("sha") or ""), [])
+                    for finding in verdict.get("findings") or []:
+                        if not isinstance(finding, dict):
+                            continue
+                        if _finding_duplicate(finding, reviewer_findings):
+                            roles["critic"]["duplicate_findings"] += 1
+                        else:
+                            roles["critic"]["novel_findings"] += 1
+        unit_rows[uid] = row
+    return {"roles": roles, "units": unit_rows}
+
+
 def status(manifest: dict, at: datetime | None = None, rate_window_min: int = 30) -> dict:
     at = at or datetime.now(timezone.utc)
     rows = []
@@ -198,6 +293,7 @@ def status(manifest: dict, at: datetime | None = None, rate_window_min: int = 30
         "task": manifest.get("task"),
         "policy": manifest.get("policy", {}).get("name"),
         "critic": manifest.get("policy", {}).get("critic", "off"),
+        "roles": role_metrics(manifest),
         "target": manifest.get("target"),
         "units": rows,
         "rate_limits": list(rates.values()),

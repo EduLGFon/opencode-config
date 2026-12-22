@@ -9,11 +9,13 @@ the rest of this file is the contract it enforces. A green manual review without
 green `gate.py unit` is not G2.
 
 `pipeline.py run-unit` performs this procedure automatically: launch the worker,
-extract and ingest its report, launch independent reviewers, run the critic after
-all required reviewers PASS, forward blockers and majors to the same worker
-session under `required` policy, re-review and re-critique, then run the gate. The
-manual procedure below is the contract it follows and the fallback when the
-pipeline stops.
+extract and ingest its report, verify the worker contract (clean tree, HEAD equal
+to the reported SHA, and a new SHA after fixes) before any review call, launch
+independent reviewers, run the critic after all required reviewers PASS, forward
+collected blockers and majors with acceptance commands to the same worker session
+under `required` policy, re-review and re-critique, then run the gate. The manual
+procedure below is the contract it follows and the fallback when the pipeline
+stops.
 
 ## 1. Worker completion
 
@@ -46,6 +48,9 @@ git -C <wt> rev-parse HEAD
   artifacts must be ignored by `.gitignore`, not merged.
 - The printed HEAD SHA must equal the SHA in the worker report.
 - Put the SHA in the ledger as the reviewed SHA.
+- The pipeline runs this check before every review and after every fix. A dirty
+  tree, HEAD mismatch or unchanged SHA after a fix sends a mechanical repair
+  prompt to the worker; a repeated violation blocks before review calls.
 
 Before merging, verify again that `git -C <wt> rev-parse HEAD` still equals the
 reviewed SHA. A commit after the review makes the review stale: re-review or
@@ -102,6 +107,8 @@ model and family, and an explicitly chosen model:
 If the only available reviewer is the implementer's family, report BLOCKED rather
 than run a non-independent review. A reviewer BLOCKED is an attempt failure:
 relaunch with another family or fix the environment; never count it as PASS.
+Role selection skips families with recent quota, rate-limit, usage-limit or
+unavailable errors.
 
 The reviewer must:
 
@@ -111,7 +118,10 @@ The reviewer must:
 - normal-risk units are diff-only: run the changed tests and their nearest
   dependants, plus a format/lint check scoped to the changed files where possible;
   widen to a package or full suite only when a changed shared file can affect it,
-  and state why
+  and state why; verify acceptance criteria against the diff and worker evidence
+  instead of rerunning a full acceptance suite just because the worker listed it
+- deliver one complete pass listing every substantiated blocker and major; a FAIL
+  report requires at least one blocker or major
 - risk units (security, persistent-data, public-api) run the full build, format in
   check mode, lint/analyze and full test suite
 - treat a behavior change without a new test or explicit manual acceptance
@@ -146,13 +156,17 @@ the unit.
 
 The reviewer stays read-only and never commits. On FAIL:
 
-1. Resume the same worker session with the findings and the failing commands. Do
-   not launch a fresh worker; the resume keeps the implementation context and costs
-   one implementation call.
-2. Route purely mechanical findings (format, lint, rename, typo) to `utility` with a
-   narrow brief instead of a full worker.
-3. Commit the fix, then re-review the new SHA with a fresh independent reviewer.
-   The reviewer that found the defect never approves its own fix.
+1. Resume the same worker session with all collected blocking findings on the
+   current SHA, the failing commands, the review report path and the acceptance
+   commands. Do not launch a fresh worker; the resume keeps the implementation
+   context and costs one implementation call. The prompt tells the worker to
+   report BLOCKED with counter-evidence instead of silently ignoring a wrong
+   finding.
+2. In manual flow, route purely mechanical findings (format, lint, rename, typo) to
+   `utility` with a narrow brief. The pipeline always resumes the worker.
+3. Commit the fix, verify clean tree and a new SHA, then re-review with a fresh
+   independent reviewer. The reviewer that found the defect never approves its own
+   fix.
 
 This keeps one implementation call plus one review call per round. Letting the
 reviewer edit would add a writer to the review path, break SHA pinning, and, for
@@ -164,9 +178,13 @@ independent reviewer sees it.
 After all required reviewers PASS for the reviewed SHA, launch `critic` when
 policy is `advisory` (the default for new manifests) or `required`, with
 `references/briefs.md` and a family different from the implementer's (prefer a
-family not used by reviewers). The critic checks quest intent fit,
-design/contracts, hidden assumptions, risk, scope discipline and evidence gaps.
-It does not repeat reviewer test work by default and reports no style findings.
+family not used by reviewers). The brief lists the reviewer's findings already
+reported; the critic must report only novel gaps, contradictions or unexamined
+risks. It checks quest intent fit, design/contracts, hidden assumptions, risk,
+scope discipline and evidence gaps. It does not repeat reviewer test work by
+default and reports no style findings. Dead code, speculative abstraction or
+duplication is minor unless it causes a concrete failure or contract cost. A
+`required` policy without a recorded quest spec is a validation warning.
 PASS requires zero blocker/major; FAIL requires at least one blocker/major. Under
 `required`, FAIL triggers worker fix -> reviewer re-PASS -> critic re-run and
 `gate.py unit` fails closed without critic PASS on the reviewed SHA. Under
@@ -176,6 +194,7 @@ critic.
 ## G2 checklist
 
 - [ ] `gate.py unit` PASS (mechanical checks below)
+- [ ] worker contract verified before review: clean tree, HEAD = reported SHA, new SHA after fixes
 - [ ] worker reported DONE, with structured JSON evidence, HEAD SHA and clean status
 - [ ] no empty diff; NO-OP units are discarded, not merged
 - [ ] `git status --porcelain` empty

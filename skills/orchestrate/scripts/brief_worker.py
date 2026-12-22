@@ -49,6 +49,8 @@ def render_worker(ctx: dict) -> str:
             f"- Effort {ctx['effort']}: treat {ctx['effort_bound']} minutes as the stall bound; report BLOCKED before it slips.",
             f"- Risk {ctx['risk']}: this unit needs {ctx['reviews_needed']} independent review(s) from families other than the implementer's.",
             "- Commit all intended files in the worktree with a clear message; do not push.",
+            "- Before DONE, re-read your diff against the objective and map every behavior change",
+            "  to a test or explicit manual evidence in your report.",
             "- All commits must use the global `user.name` and `user.email`: no per-repo",
             "  `user.*` config, no `-c user.*` or `--author` overrides, no `GIT_AUTHOR_*` /",
             "  `GIT_COMMITTER_*` env vars. If the global identity is missing, report BLOCKED.",

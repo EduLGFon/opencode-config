@@ -60,6 +60,7 @@ from task_status import (
     format_usage,
     owner_check,
     render_markdown,
+    role_metrics,
     status,
     usage_summary,
 )

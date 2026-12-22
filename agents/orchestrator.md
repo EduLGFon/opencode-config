@@ -1,7 +1,7 @@
 ---
 description: Plans work, delegates every change to subagents in isolated worktrees, verifies results, escalates effort or model, and integrates. Does not edit files.
 mode: primary
-model: opencode-go/deepseek-v4.1-flash#low
+model: opencode/deepseek-v4.1-flash-free#low
 steps: 120
 permissions:
   - action: "*"
@@ -18,6 +18,9 @@ permissions:
     effect: allow
   - action: subagent
     resource: "reviewer"
+    effect: allow
+  - action: subagent
+    resource: "critic"
     effect: allow
   - action: subagent
     resource: "utility"

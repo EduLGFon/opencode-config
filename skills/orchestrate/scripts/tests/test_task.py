@@ -241,6 +241,76 @@ class TaskLibTest(unittest.TestCase):
         errors = tasklib.validate_report(report)
         self.assertTrue(any("family" in error for error in errors))
 
+    def test_reviewer_fail_requires_blocking_finding(self) -> None:
+        report = reviewer_report("beam", status="FAIL", findings=[])
+        errors = tasklib.validate_report(report)
+        self.assertTrue(any("FAIL needs at least one blocker or major" in error for error in errors))
+        report = reviewer_report(
+            "beam",
+            status="FAIL",
+            findings=[{"severity": "minor", "message": "small gap"}],
+        )
+        errors = tasklib.validate_report(report)
+        self.assertTrue(any("FAIL needs at least one blocker or major" in error for error in errors))
+
+    def test_verdicts_store_findings_and_role_metrics(self) -> None:
+        manifest = self.make_manifest()
+        self.add_unit(manifest)
+        tasklib.save("t", manifest)
+        tasklib.ingest_report("t", worker_report())
+        tasklib.ingest_report(
+            "t",
+            reviewer_report(
+                "beam",
+                findings=[
+                    {
+                        "severity": "minor",
+                        "file": "src/x.py",
+                        "line": 1,
+                        "message": "missing nested retry test",
+                    }
+                ],
+            ),
+        )
+        tasklib.ingest_report(
+            "t",
+            critic_report(
+                "muse",
+                status="FAIL",
+                findings=[
+                    {
+                        "severity": "minor",
+                        "file": "src/x.py",
+                        "line": 1,
+                        "message": "missing nested retry test",
+                    },
+                    {
+                        "severity": "major",
+                        "category": "scope",
+                        "file": "src/y.py",
+                        "line": 2,
+                        "message": "dead export duplicates public API",
+                    },
+                ],
+            ),
+        )
+        manifest = tasklib.load("t")
+        unit = manifest["units"]["u1"]
+        critic_verdict = tasklib.unit_verdicts(unit, "critic")[-1]
+        self.assertEqual(critic_verdict["finding_counts"]["major"], 1)
+        self.assertEqual(critic_verdict["finding_counts"]["minor"], 1)
+        self.assertEqual(len(critic_verdict["findings"]), 2)
+        metrics = tasklib.role_metrics(manifest)
+        self.assertEqual(metrics["roles"]["reviewer"]["findings"]["minor"], 1)
+        self.assertEqual(metrics["roles"]["critic"]["findings"]["major"], 1)
+        self.assertEqual(metrics["roles"]["critic"]["novel_findings"], 1)
+        self.assertEqual(metrics["roles"]["critic"]["duplicate_findings"], 1)
+        self.assertEqual(metrics["units"]["u1"]["verdicts"]["critic"], 1)
+        self.assertEqual(metrics["units"]["u1"]["first_pass_round"]["reviewer"], 1)
+        status = tasklib.status(manifest)
+        self.assertIn("roles", status)
+        self.assertEqual(status["roles"]["roles"]["critic"]["fail"], 1)
+
     def test_done_with_failing_command_is_rejected(self) -> None:
         report = worker_report()
         report["commands"] = [{"cmd": "false", "exit": 1}]
@@ -869,6 +939,11 @@ class CriticAndSchemaTest(unittest.TestCase):
         ]
         errors, _ = tasklib.validate_manifest(manifest)
         self.assertTrue(any("critic PASS" in error for error in errors))
+
+    def test_required_critic_without_quest_spec_warns(self) -> None:
+        manifest = self.base_manifest("required")
+        _, warnings = tasklib.validate_manifest(manifest)
+        self.assertTrue(any("quest spec" in warning for warning in warnings))
 
     def test_merged_advisory_without_critic_validates(self) -> None:
         manifest = self.base_manifest("advisory")

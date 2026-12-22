@@ -65,7 +65,9 @@ run-unit
   ├─ worktree + branch from the target start SHA
   ├─ write <unit>.worker.md
   ├─ worker session -> bounded wait -> extract report -> tasklib.ingest_report
-  │    DONE      -> reviewers
+  │    DONE      -> worker contract check (clean tree, HEAD = reported SHA)
+  │                 violation -> repair prompt to worker -> re-check
+  │                 still violated -> block before any review call
   │    BLOCKED   -> stop, unit blocked
   │    NO-OP     -> stop, unit noop
   ├─ review loop (required_reviews: 1 normal, 2 risk)
@@ -89,8 +91,9 @@ reviewers. Under `tier2-only` risk units the three-family pool can be exhausted 
 implementer plus two reviewers; sharing a reviewer family is then allowed.
 Critic PASS requires zero blocker/major findings; FAIL requires at least one.
 Under `advisory` a FAIL does not block; operational failures (stall retries
-exhausted, no independent family, missing report) still block. Reviewers and
-critics share the review-round cap (3) and worker-resume cap (2).
+exhausted, no independent family, missing report) still block. Role selection skips families whose recent calls hit quota, rate-limit,
+usage-limit or unavailable errors; rate-limit cooldowns last 10 minutes.
+Reviewers and critics share the review-round cap (3) and worker-resume cap (2).
 
 ## Stall handling
 

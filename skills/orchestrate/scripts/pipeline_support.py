@@ -97,8 +97,50 @@ def blocking_findings(report: dict) -> list[dict]:
     ]
 
 
-def fix_prompt(report: dict) -> str:
-    findings = blocking_findings(report)
+def collected_blocking_findings(task: str, unit: dict, report: dict) -> list[dict]:
+    """Blocking findings from all failed review rounds on the current SHA."""
+    sha = str(report.get("sha") or unit.get("worker_sha") or "")
+    seen: set[tuple] = set()
+    collected: list[dict] = []
+
+    def add(finding: dict) -> None:
+        key = (
+            finding.get("severity"),
+            finding.get("file"),
+            finding.get("line"),
+            finding.get("message"),
+        )
+        if key not in seen:
+            seen.add(key)
+            collected.append(finding)
+
+    for relative in unit.get("reports") or []:
+        path = tasklib.task_dir(task) / str(relative)
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        if data.get("role") not in ("reviewer", "critic") or data.get("status") != "FAIL":
+            continue
+        if sha and data.get("sha") not in (None, sha):
+            continue
+        for finding in blocking_findings(data):
+            add(finding)
+    for finding in blocking_findings(report):
+        add(finding)
+    return collected
+
+
+def fix_prompt(
+    report: dict,
+    *,
+    findings: list[dict] | None = None,
+    acceptance: list[str] | None = None,
+    report_path: str | None = None,
+) -> str:
+    items = blocking_findings(report) if findings is None else findings
     commands = failing_commands(report)
     lines = [
         "The review failed. Fix only these findings in this worktree, keep the",
@@ -106,9 +148,11 @@ def fix_prompt(report: dict) -> str:
         "and reply with the structured JSON report.",
         "",
     ]
-    if findings:
+    if report_path:
+        lines.extend((f"Review report: {report_path}", ""))
+    if items:
         lines.append("Findings:")
-        for finding in findings[:20]:
+        for finding in items[:20]:
             location = ""
             if finding.get("file"):
                 location = f" {finding['file']}:{finding.get('line', 0)}"
@@ -120,6 +164,37 @@ def fix_prompt(report: dict) -> str:
         lines.append("Failing commands:")
         for command in commands[:10]:
             lines.append(f"- {command.get('cmd')} (exit {command.get('exit')})")
+    if acceptance:
+        lines.append("")
+        lines.append("Acceptance commands (rerun before DONE):")
+        lines.extend(f"- {item}" for item in acceptance)
+    lines.extend(
+        (
+            "",
+            "If a finding is incorrect, do not silently ignore it: report BLOCKED with",
+            "file:line counter-evidence.",
+            "Commit the fix and report DONE only with a new HEAD SHA and a clean",
+            "`git status --porcelain`.",
+        )
+    )
+    return "\n".join(lines)
+
+
+def worker_contract_prompt(problems: list[str], acceptance: list[str] | None = None) -> str:
+    lines = [
+        "Your DONE report violated the mechanical worker contract:",
+        *[f"- {problem}" for problem in problems],
+        "",
+        "Fix only the repository and commit state for the current objective; do not expand scope.",
+        "Commit all intended files in the worktree, ensure `git status --porcelain` is empty,",
+        "and report DONE with the new HEAD SHA in the structured JSON report.",
+        "If the previous fix produced no changes, report BLOCKED with evidence instead of",
+        "claiming DONE.",
+    ]
+    if acceptance:
+        lines.append("")
+        lines.append("Acceptance commands (rerun before DONE):")
+        lines.extend(f"- {item}" for item in acceptance)
     return "\n".join(lines)
 
 
@@ -196,10 +271,32 @@ def check_model_policy(manifest: dict, model: str | None) -> str | None:
     return None
 
 
+def cooling_families(manifest: dict, at: datetime | None = None) -> list[str]:
+    """Families whose recent rate-limit hit is still in cooldown."""
+    families: list[str] = []
+    for row in tasklib.rate_cooldowns(manifest, at=at):
+        if not row.get("cooling"):
+            continue
+        family = tasklib.model_family(row.get("model"))
+        if family and family not in families:
+            families.append(family)
+    return families
+
+
 def choose_implementer(manifest: dict, unit: dict) -> str | None:
+    policy = (manifest.get("policy") or {}).get("name", "default")
+    excluded = list(dict.fromkeys(cooling_families(manifest) + unavailable_families(manifest)))
     if unit.get("model"):
-        return unit["model"]
-    candidates = tasklib.reviewer_candidates(None, (manifest.get("policy") or {}).get("name", "default"))
+        model = unit["model"]
+        family = tasklib.model_family(model)
+        if family not in excluded:
+            return model
+        candidates = tasklib.reviewer_candidates(None, policy, exclude_families=excluded)
+        for candidate in candidates:
+            if candidate["model"] != model:
+                return candidate["model"]
+        return model
+    candidates = tasklib.reviewer_candidates(None, policy, exclude_families=excluded)
     return candidates[0]["model"] if candidates else None
 
 
@@ -220,7 +317,9 @@ def choose_reviewer(manifest: dict, unit: dict, exclude: list[str]) -> dict | No
     candidates = tasklib.reviewer_candidates(
         family,
         (manifest.get("policy") or {}).get("name", "default"),
-        exclude_families=list(dict.fromkeys(exclude + unavailable_families(manifest))),
+        exclude_families=list(
+            dict.fromkeys(exclude + cooling_families(manifest) + unavailable_families(manifest))
+        ),
     )
     for candidate in candidates:
         if candidate["model"] != unit.get("model"):
@@ -236,7 +335,9 @@ def choose_critic(manifest: dict, unit: dict, exclude: list[str]) -> dict | None
     """
     family = unit.get("implementer_family") or tasklib.model_family(unit.get("model"))
     policy = (manifest.get("policy") or {}).get("name", "default")
-    base_exclude = list(dict.fromkeys(exclude + unavailable_families(manifest)))
+    base_exclude = list(
+        dict.fromkeys(exclude + cooling_families(manifest) + unavailable_families(manifest))
+    )
     reviewer_families = tasklib.approved_review_families(unit)
     candidates = tasklib.reviewer_candidates(
         family,

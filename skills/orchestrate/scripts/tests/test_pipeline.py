@@ -229,7 +229,9 @@ class PipelineTests(unittest.TestCase):
         manifest["units"] = units
         tasklib.save("demo", manifest)
 
-    def build(self, api: ScriptedApi, *, max_rounds: int = 3) -> pipeline.Pipeline:
+    def build(
+        self, api: ScriptedApi, *, max_rounds: int = 3, contract_checker="fake"
+    ) -> pipeline.Pipeline:
         def worktree_builder(store, task, uid):
             def record(manifest):
                 unit = manifest["units"][uid]
@@ -259,6 +261,11 @@ class PipelineTests(unittest.TestCase):
             gate_runner=lambda task, uid: (True, ""),
             integrator_factory=integrator_factory,
             owner_gate=lambda task: (True, ""),
+            contract_checker=(
+                (lambda uid, previous_sha: [])
+                if contract_checker == "fake"
+                else contract_checker
+            ),
             max_rounds=max_rounds,
             lock=False,
         )
@@ -588,11 +595,20 @@ class PipelineTests(unittest.TestCase):
             findings=[{"severity": "major", "file": "x.py", "line": 2, "message": "bug"}],
             exit_code=1,
         )
-        text = pipeline.fix_prompt(report)
+        text = pipeline.fix_prompt(
+            report,
+            acceptance=["npm test", "npm run lint"],
+            report_path="/tmp/reports/u1-reviewer.json",
+        )
         self.assertIn("Findings:", text)
         self.assertIn("x.py:2", text)
         self.assertIn("Failing commands:", text)
         self.assertIn("exit 1", text)
+        self.assertIn("Review report: /tmp/reports/u1-reviewer.json", text)
+        self.assertIn("Acceptance commands (rerun before DONE):", text)
+        self.assertIn("- npm test", text)
+        self.assertIn("report BLOCKED with", text)
+        self.assertIn("new HEAD SHA", text)
 
 
     def test_critic_failure_is_forwarded_and_re_reviewed(self) -> None:
@@ -683,6 +699,108 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(api.launched_critics, 1)
         unit = tasklib.load("demo")["units"]["u1"]
         self.assertTrue(any("consider simpler design" in item for item in unit["follow_ups"]))
+
+    def test_contract_violation_repairs_worker_before_review(self) -> None:
+        self.make_manifest()
+        checks = {"n": 0}
+
+        def checker(uid: str, previous_sha: str | None) -> list[str]:
+            checks["n"] += 1
+            if checks["n"] == 1:
+                return ["worktree dirty: 1 change(s)"]
+            return []
+
+        api = ScriptedApi(
+            [worker_report(), worker_report(sha=SHA2)],
+            [reviewer_report()],
+        )
+        result = self.build(api, contract_checker=checker).run_unit("u1")
+        self.assertEqual(result["action"], "merged", result)
+        self.assertEqual(api.launched_reviewers, 1)
+        worker_prompts = [
+            text
+            for session, text in api.prompts
+            if api.sessions[session]["agent"] == "worker"
+        ]
+        self.assertTrue(
+            any("violated the mechanical worker contract" in text for text in worker_prompts)
+        )
+        manifest = tasklib.load("demo")
+        self.assertEqual(manifest["units"]["u1"]["worker_sha"], SHA2)
+        events = (tasklib.task_dir("demo") / "events.jsonl").read_text()
+        self.assertIn("worker_contract", events)
+
+    def test_contract_violation_persisting_blocks_before_review(self) -> None:
+        self.make_manifest()
+
+        def checker(uid: str, previous_sha: str | None) -> list[str]:
+            return ["worktree dirty: 1 change(s)"]
+
+        api = ScriptedApi([worker_report(), worker_report(sha=SHA2)], [])
+        result = self.build(api, contract_checker=checker).run_unit("u1")
+        self.assertEqual(result["action"], "blocked", result)
+        self.assertEqual(api.launched_reviewers, 0)
+        self.assertEqual(api.launched_critics, 0)
+        self.assertIn("worker contract still violated", result["error"])
+
+    def test_worker_contract_problems_detects_dirty_and_stale_sha(self) -> None:
+        repo = self.root / "contract-repo"
+        repo.mkdir()
+        self.assertEqual(pipeline.git(repo, "init", "-b", "main")[0], 0)
+        self.assertEqual(pipeline.git(repo, "config", "user.email", "test@example.com")[0], 0)
+        self.assertEqual(pipeline.git(repo, "config", "user.name", "Test")[0], 0)
+        (repo / "a.txt").write_text("a\n")
+        self.assertEqual(pipeline.git(repo, "add", ".")[0], 0)
+        self.assertEqual(pipeline.git(repo, "commit", "-m", "base")[0], 0)
+        head = pipeline.git(repo, "rev-parse", "HEAD")[1].strip()
+        self.make_manifest()
+        manifest = tasklib.load("demo")
+        unit = manifest["units"]["u1"]
+        unit["worktree"] = str(repo)
+        unit["worker_sha"] = head
+        tasklib.save("demo", manifest)
+        instance = pipeline.Pipeline("demo", lock=False)
+        self.assertEqual(instance.worker_contract_problems("u1"), [])
+        (repo / "untracked.txt").write_text("x\n")
+        problems = instance.worker_contract_problems("u1")
+        self.assertTrue(any("dirty" in item for item in problems))
+        unit["worker_sha"] = "a" * 40
+        tasklib.save("demo", manifest)
+        problems = instance.worker_contract_problems("u1")
+        self.assertTrue(any("HEAD" in item for item in problems))
+        problems = instance.worker_contract_problems("u1", previous_sha="a" * 40)
+        self.assertTrue(any("no new commit" in item for item in problems))
+
+    def test_cooling_families_skip_rate_limited_providers(self) -> None:
+        manifest = tasklib.new_manifest("demo", str(self.root / "repo"), "main", start_sha=SHA)
+        manifest["calls"] = [
+            {
+                "at": tasklib.now(),
+                "role": "reviewer",
+                "model": "opencode/deepseek-v4.1-flash-free#low",
+                "outcome": "error",
+                "error": "Free usage limit reached. Connect a provider or subscribe.",
+            }
+        ]
+        self.assertIn("deepseek", pipeline.cooling_families(manifest))
+        unit = tasklib.unit_template(
+            "u1",
+            "x",
+            ["src/x.py"],
+            model="opencode-go/beam-contributor#low",
+            implementer_family="beam",
+        )
+        reviewer = pipeline.choose_reviewer(manifest, unit, [])
+        self.assertIsNotNone(reviewer)
+        self.assertNotEqual(reviewer["family"], "deepseek")
+        critic = pipeline.choose_critic(manifest, unit, [])
+        self.assertIsNotNone(critic)
+        self.assertNotEqual(critic["family"], "deepseek")
+        unit["model"] = "opencode/deepseek-v4.1-flash-free#low"
+        unit["implementer_family"] = "deepseek"
+        implementer = pipeline.choose_implementer(manifest, unit)
+        self.assertIsNotNone(implementer)
+        self.assertNotEqual(pipeline.tasklib.model_family(implementer), "deepseek")
 
     def test_critic_blocked_retries_next_family(self) -> None:
         self.make_manifest()

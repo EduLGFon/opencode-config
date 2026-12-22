@@ -15,9 +15,9 @@ Refresh checklist:
    source of truth for them.
 4. Never launch a guessed model ID or an invented variant.
 5. Run `python3 ~/.config/opencode/skills/orchestrate/scripts/validate-models.py`.
-   It validates model IDs and providers against `opencode models` and checks that
-   `SKILL.md` contains no model IDs. Variants still need the manual comparison from
-   step 1.
+   It validates model IDs and providers against `opencode models`, checks agent
+   default variants and free-tier policy, and checks that `SKILL.md` contains no
+   model IDs.
 
 If a model is missing at launch, refresh this file and use a twin or the next tier.
 Never retry a dead ID.
@@ -74,7 +74,9 @@ diffs) only after the owner has explicitly said to use tier 2. If the only
 available verdict model is the implementer's family, report BLOCKED instead of
 running a non-independent review. Critic prefers a family unused by reviewers
 and a higher reasoning variant when the model has one. The agent defaults
-(`reviewer.md`, `critic.md`) are fallbacks, not the policy.
+(`worker.md`, `reviewer.md`, `critic.md`, `utility.md`, `explore.md`) are
+fallbacks, not the policy; they must be tier 0/1 free models and
+`validate-models.py` rejects paid defaults.
 
 ## Tier 2 only policy
 
@@ -175,9 +177,11 @@ Free-tier models have shared quotas. Rules for the orchestrator:
 - Never run more than two active units on the same free model. `plan.py plan`
   warns per wave and `watch.py` warns live when two or more active units share
   one model base.
-- On a 429/quota hit: record it (`task.py rate-limit`), switch the unit to its
-  free twin, and treat the limited model as on cooldown for 10 minutes.
-  `watch.py` prints the cooldown expiry; do not launch that model until it clears.
+- On a 429/quota/usage-limit hit: record it (`task.py rate-limit`), switch the
+  unit to its free twin, and treat the limited model as on cooldown for 10
+  minutes. `watch.py` prints the cooldown expiry. The pipeline chooser reads
+  recent call errors and skips cooling families automatically; do not launch a
+  cooling model manually either.
 - A child that stops producing output with no error in its report is rate-limit
   suspect number one. Probe before stalling it:
   `supervise.py probe --task <slug> --unit <id> --record`.

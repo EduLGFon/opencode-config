@@ -15,6 +15,7 @@ from pipeline_support import (
     choose_critic,
     choose_implementer,
     choose_reviewer,
+    cooling_families,
     extract_report,
     git,
     normalize_model,
@@ -149,7 +150,11 @@ class RolesMixin:
                         None,
                         (manifest.get("policy") or {}).get("name", "default"),
                         exclude_families=list(
-                            dict.fromkeys(tried_families + unavailable_families(manifest))
+                            dict.fromkeys(
+                                tried_families
+                                + cooling_families(manifest)
+                                + unavailable_families(manifest)
+                            )
                         ),
                     )
                     if item["base"] not in tried_bases

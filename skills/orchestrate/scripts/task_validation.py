@@ -93,6 +93,12 @@ def validate_manifest(manifest: dict) -> tuple[list[str], list[str]]:
     quest = manifest.get("quest")
     if quest is not None and not isinstance(quest, dict):
         errors.append("quest must be an object when present")
+    if critic == "required":
+        quest_data = quest if isinstance(quest, dict) else {}
+        if not str(quest_data.get("spec") or "").strip():
+            warnings.append(
+                "policy.critic is required without a recorded quest spec; critic intent fit is limited"
+            )
     target = manifest.get("target", {})
     if not target.get("repo") or not target.get("ref"):
         errors.append("target.repo and target.ref are required")

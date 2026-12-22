@@ -12,7 +12,7 @@ import roles
 SKILL_DIR = Path(__file__).resolve().parent.parent
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
-RATE_RE = re.compile(r"429|rate.?limit|quota|too many requests|resource_exhausted", re.I)
+RATE_RE = re.compile(r"429|rate.?limit|quota|too many requests|resource_exhausted|usage limit|limit reached", re.I)
 
 SCHEMA_VERSION = 2
 POLICIES = {"default", "tier2-only"}

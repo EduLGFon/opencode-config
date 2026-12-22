@@ -7,7 +7,7 @@ import os
 
 import supervision
 import tasklib
-from pipeline_support import check_model_policy, tier_for, unavailable_families
+from pipeline_support import check_model_policy, cooling_families, tier_for, unavailable_families
 
 
 class SessionSupervisionMixin:
@@ -169,6 +169,7 @@ class SessionSupervisionMixin:
         family = tasklib.model_family(current_model)
         if family:
             excluded_families.append(family)
+        excluded_families.extend(cooling_families(manifest))
         excluded_families.extend(unavailable_families(manifest))
         candidates = tasklib.reviewer_candidates(
             None,
@@ -212,12 +213,18 @@ class SessionSupervisionMixin:
         manifest = self.store.load()
         unit = manifest["units"][uid]
         replacement: str | None = None
+        cooling = cooling_families(manifest)
         next_model = tasklib.next_variant(current)
-        if next_model and check_model_policy(manifest, next_model) is None:
+        if (
+            next_model
+            and tasklib.model_family(next_model) not in cooling
+            and check_model_policy(manifest, next_model) is None
+        ):
             replacement = next_model
         else:
             family = unit.get("implementer_family") or tasklib.model_family(current)
             excluded = [family] if family else []
+            excluded.extend(cooling)
             excluded.extend(unavailable_families(manifest))
             candidates = [
                 item

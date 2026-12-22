@@ -112,6 +112,7 @@ class BriefTestCase(unittest.TestCase):
         # context, constraints, acceptance
         self.assertIn("Context: checkout module lives in src/checkout", text)
         self.assertIn("Commit all intended files", text)
+        self.assertIn("map every behavior change", text)
         self.assertIn("Report only observed results", text)
         self.assertIn("- npm test -- checkout must exit 0.", text)
         # forbidden actions
@@ -169,6 +170,8 @@ class BriefTestCase(unittest.TestCase):
         self.assertIn("Review this worktree read-only", text)
         self.assertIn("no style, naming or formatting", text)
         self.assertIn("Account for every changed file", text)
+        self.assertIn("One complete pass", text)
+        self.assertIn("FAIL report needs at least one blocker or major", text)
         self.assertIn("two reviewers from two distinct families other than the implementer's", text)
         self.assertIn('"role": "reviewer"', text)
         self.assertIn('"status": "PASS | FAIL | BLOCKED"', text)
@@ -192,6 +195,8 @@ class BriefTestCase(unittest.TestCase):
         self.assertIn("Context packet: checkout module lives", out)
         self.assertIn("Review the diff only", out)
         self.assertIn("Do not run the full suite by default", out)
+        self.assertIn("verify against the diff and worker evidence", out)
+        self.assertNotIn("- npm test -- checkout must exit 0.", out)
 
     def test_reviewer_brief_risk_unit_requires_full_suite(self):
         slug = self.make_manifest(
@@ -201,6 +206,7 @@ class BriefTestCase(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn("full test suite", out)
         self.assertNotIn("Do not run the full suite by default", out)
+        self.assertIn("- npm test -- checkout must exit 0.", out)
 
     def test_reviewer_brief_model_flags_fill_missing_implementer(self):
         fields = self.worker_fields(worker_sha="def5678")
@@ -400,8 +406,42 @@ class BriefTestCase(unittest.TestCase):
         self.assertIn("PASS requires zero blockers and zero majors", out)
         self.assertIn("FAIL requires at least one blocker or major", out)
         self.assertIn("No style, naming, formatting", out)
+        self.assertIn("Dead code, speculative", out)
+        self.assertIn("do not repeat findings already reported", out)
         self.assertIn('"role": "critic"', out)
         self.assertIn("family is required", out)
+
+    def test_critic_brief_lists_reviewer_findings_and_dedupes(self):
+        fields = self.worker_fields(worker_sha="def5678")
+        fields["reports"] = ["reports/u1-reviewer-1.json"]
+        slug = self.make_manifest({"u1": fields})
+        reports = tasklib.task_dir(slug) / "reports"
+        reports.mkdir(parents=True, exist_ok=True)
+        (reports / "u1-reviewer-1.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "unit": "u1",
+                    "role": "reviewer",
+                    "status": "PASS",
+                    "findings": [
+                        {
+                            "severity": "minor",
+                            "file": "src/checkout/retry.ts",
+                            "line": 4,
+                            "message": "missing nested retry test",
+                        }
+                    ],
+                }
+            )
+        )
+        code, out, err = self.run_brief(
+            ["--task", slug, "--unit", "u1", "--role", "critic"]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("Reviewer findings already reported", out)
+        self.assertIn("missing nested retry test", out)
+        self.assertIn("do not repeat these", out)
 
 
 if __name__ == "__main__":

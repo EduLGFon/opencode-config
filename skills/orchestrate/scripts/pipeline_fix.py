@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import agentapi
 import supervision
 import tasklib
@@ -11,10 +13,12 @@ from pipeline_support import (
     PipelineError,
     check_launch,
     check_model_policy,
+    collected_blocking_findings,
     extract_report,
     fix_prompt,
     git,
     tier_for,
+    worker_contract_prompt,
 )
 
 
@@ -68,7 +72,17 @@ class FixMixin:
             )
             if problem:
                 raise PipelineError(problem)
-            prompt_text = fix_prompt(report)
+            reports = unit.get("reports") or []
+            report_path = (
+                str(tasklib.task_dir(self.task) / str(reports[-1])) if reports else None
+            )
+            findings = collected_blocking_findings(self.task, unit, report)
+            prompt_text = fix_prompt(
+                report,
+                findings=findings,
+                acceptance=list(unit.get("acceptance") or []),
+                report_path=report_path,
+            )
             if fresh_session:
                 brief_path = self.brief_builder(
                     self.task,
@@ -182,6 +196,101 @@ class FixMixin:
         next_report["family"] = next_report.get("family") or tasklib.model_family(next_report["model"])
         self.store.ingest(next_report)
         return resumed + 1, switched
+
+    # --------------------------------------------------------- worker contract
+
+    def worker_contract_problems(self, uid: str, previous_sha: str | None = None) -> list[str]:
+        manifest = self.store.load()
+        unit = manifest["units"][uid]
+        worktree = unit.get("worktree")
+        if not worktree or not Path(str(worktree)).is_dir():
+            return ["worktree missing"]
+        problems: list[str] = []
+        code, head, err = git(str(worktree), "rev-parse", "HEAD")
+        head = head.strip().lower()
+        reported = str(unit.get("worker_sha") or "").strip().lower()
+        if code != 0 or not tasklib.SHA_RE.match(head):
+            problems.append(f"cannot resolve worktree HEAD: {err or head}")
+        elif not reported:
+            problems.append("worker DONE without a recorded HEAD SHA")
+        elif head != reported:
+            problems.append(f"worktree HEAD {head[:12]} != reported SHA {reported[:12]}")
+        code, status, err = git(str(worktree), "status", "--porcelain")
+        if code != 0:
+            problems.append(f"cannot check worktree status: {err}")
+        elif status.strip():
+            count = len(status.strip().splitlines())
+            problems.append(f"worktree dirty: {count} change(s)")
+        if previous_sha and reported and reported == str(previous_sha).strip().lower():
+            problems.append("fix produced no new commit")
+        return problems
+
+    def repair_worker_contract(self, uid: str, problems: list[str]) -> dict:
+        manifest = self.store.load()
+        unit = manifest["units"][uid]
+        session = unit.get("session")
+        if not session:
+            raise PipelineError("worker session is missing; cannot repair contract")
+        model = unit.get("model") or ""
+        family = unit.get("implementer_family")
+        prompt_text = worker_contract_prompt(problems, list(unit.get("acceptance") or []))
+        self.event(uid, "worker_contract", issues=problems)
+        try:
+            self.api.prompt(session, prompt_text)
+            self.wait_session(uid, "worker", model, family, session)
+        except supervision.SessionStalled as error:
+            self.stop_and_record_stall(uid, "worker", model, session, error)
+            raise PipelineError(f"worker contract repair stalled: {error}") from error
+        except supervision.SessionRateLimited as error:
+            self.handle_rate_limited(uid, "worker", model, session, error)
+            raise PipelineError(f"worker contract repair rate limited: {error}") from error
+        except (agentapi.ApiError, OSError) as error:
+            self.record_error(uid, "worker", model, session, str(error))
+            raise PipelineError(f"worker contract repair failed: {error}") from error
+        text = self.api.last_assistant_text(session)
+        report = extract_report(text)
+        usage = self.api.usage(session)
+        if not report:
+            failure = None
+            try:
+                failure = self.api.failure(session)
+            except agentapi.ApiError:
+                failure = None
+            message = (failure or {}).get("message") or "missing structured report"
+            self.record_error(uid, "worker", model, session, message)
+            raise PipelineError(f"worker contract repair returned no structured report: {message}")
+        report = dict(report)
+        report["unit"] = uid
+        report["role"] = "worker"
+        report["session"] = session
+        if tasklib.SHA_RE.match(str(report.get("sha") or "")):
+            code, full, _err = git(unit["worktree"], "rev-parse", str(report["sha"]))
+            if code == 0 and tasklib.SHA_RE.match(full):
+                report["sha"] = full
+        report["usage"] = {
+            "tokens_in": usage.get("tokens_in", 0),
+            "tokens_out": usage.get("tokens_out", 0),
+            "tokens_reasoning": usage.get("reasoning", 0),
+            "cache_read": usage.get("cache_read", 0),
+        }
+        report["model"] = usage.get("model") or model
+        report["tier"] = tier_for(report["model"])
+        report["family"] = report.get("family") or tasklib.model_family(report["model"])
+        self.store.ingest(report)
+        return report
+
+    def ensure_worker_contract(self, uid: str, previous_sha: str | None = None) -> None:
+        checker = self.contract_checker or self.worker_contract_problems
+        problems = checker(uid, previous_sha)
+        if not problems:
+            return
+        self.repair_worker_contract(uid, problems)
+        problems = checker(uid, previous_sha)
+        if problems:
+            raise PipelineError("worker contract still violated: " + "; ".join(problems))
+        unit = self.store.load()["units"][uid]
+        if unit.get("state") != "review_ready":
+            raise PipelineError(f"worker contract repair ended in state {unit.get('state')}")
 
     def resume_active(self, uid: str) -> dict:
         manifest = self.store.load()

@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import json
+
 import tasklib
 
 STATUS_TEXT = {
@@ -110,9 +112,21 @@ def resolve(
     effort = unit.get("effort") or "medium"
     quest = manifest.get("quest") if isinstance(manifest.get("quest"), dict) else {}
     reviewer_report = ""
+    reviewer_findings: list[dict] = []
     for relative in reversed(unit.get("reports") or []):
         if "-reviewer-" in str(relative):
-            reviewer_report = str(tasklib.task_dir(task) / str(relative))
+            path = tasklib.task_dir(task) / str(relative)
+            reviewer_report = str(path)
+            try:
+                data = json.loads(path.read_text())
+            except (OSError, json.JSONDecodeError):
+                data = None
+            if isinstance(data, dict) and isinstance(data.get("findings"), list):
+                reviewer_findings = [
+                    dict(finding)
+                    for finding in data["findings"]
+                    if isinstance(finding, dict)
+                ]
             break
     return {
         "task": manifest.get("task"),
@@ -144,4 +158,5 @@ def resolve(
         "quest_spec": quest.get("spec") or "",
         "quest_objective": quest.get("objective") or "",
         "reviewer_report": reviewer_report,
+        "reviewer_findings": reviewer_findings,
     }

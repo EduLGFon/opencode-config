@@ -48,13 +48,13 @@ The helpers in `scripts/` enforce the gates instead of relying on memory:
 | `preflight.py` | G0 environment, catalog, concurrent-orchestrator and overlap checks |
 | `gate.py` | G2 unit gate, G3 premerge checks, G4 task-done gate |
 | `plan.py`, `brief.py` | Validate units, build waves, estimate cost, render briefs |
-| `pipeline.py` | Drive worker, reviewers, critic, failure forwarding, gates and merge |
+| `pipeline.py` | Drive worker, contract check, reviewers, critic, failure forwarding, gates and merge |
 | `program.py` | Ordered pre-planned quests, handoff, supervisor and stop card |
 | `watchdog.py` | Backup reaper for stale leases, process groups and sessions |
 | `supervision.py` | Leases, bounded process groups and session waits |
 | `integrate.py` | One-shot premerge, rebase, range-diff, merge, smoke |
 | `agentapi.py` | Server API client for pipeline sessions |
-| `validate-models.py` | Validate model IDs, variants, agent defaults and catalog drift |
+| `validate-models.py` | Validate model IDs, variants, free-tier agent defaults and catalog drift |
 | `session.py` | Compare or fix the model variant pinned to the current session |
 
 A tool that cannot run is a failure, not a pass. Never hand-edit `task.json` or a
@@ -241,7 +241,8 @@ Rules:
    `plan.py brief --role critic --out <task>/briefs/<unit>.critic.md`. For
    BLOCKED or NO-OP, inspect the report; neither is mergeable. Reviewers and
    critics for different units run concurrently. Prefer `pipeline.py run-unit`,
-   which does all of this without the orchestrator in the loop.
+   which verifies the worker contract and does all of this without the
+   orchestrator in the loop.
 
 ## 5. Verify
 
@@ -267,9 +268,11 @@ Detailed G2 procedure: `references/verification.md`.
    requires at least one blocker/major. Default policy is `advisory`: FAIL records
    blockers/majors as follow-ups and merge continues; `required` blocks merge.
 6. On reviewer FAIL, or critic FAIL under `required`, resume the worker with
-   blocking findings and failing commands; use `utility` only for mechanical
-   fixes. Re-review the new SHA with fresh independent reviewer and critic
-   verdicts. Never merge a failed attempt.
+   blocking findings and failing commands. The pipeline verifies clean tree,
+   HEAD = report SHA and a new SHA after fixes before spending review calls, and
+   re-prompts the worker on violation. Use `utility` only in manual flow for
+   purely mechanical fixes. Re-review the new SHA with fresh independent reviewer
+   and critic verdicts. Never merge a failed attempt.
 
 ## 6. Escalate
 
@@ -290,7 +293,8 @@ Full matrix, stall bounds, caps and task budget: `references/escalation.md`.
   (max 2 per unit), then block and stop with a stop card. The global
   `watchdog.py` backup reaps stale leases when an owner dies. Run
   `watch.py --task <slug> --quiet` once per turn as a secondary ledger check.
-- Rate-limited models cool down for 10 minutes and switch within policy; keep
+- Rate-limited models cool down for 10 minutes and role selection skips cooling
+  families automatically; keep
   stalled worktrees and branches. Inspect exhausted stops with `supervise.py`
   and the compact stop card, never by polling.
 

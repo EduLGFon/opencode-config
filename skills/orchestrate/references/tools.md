@@ -12,7 +12,7 @@ preflight.py          G0: environment, model catalog, other orchestrators
 task.py init          create the v2 manifest (or use plan.py plan --write)
 plan.py plan          validate units, build waves, estimate cost, warn on model fan-out
 plan.py brief --out   write a self-contained worker/reviewer brief to a file
-pipeline.py           drive worker, reviewers, critic, fixes, gates and merge in one background run
+pipeline.py           drive worker, contract check, reviewers, critic, fixes, gates and merge in one background run
 program.py            ordered pre-planned quests, handoff, supervisor and stop card
 watchdog.py           backup reaper for stale leases, process groups and sessions
 task.py report        ingest the structured report, record the call, advance state
@@ -73,7 +73,9 @@ task.py path --task SLUG
   cooldowns and fan-out stay accurate. Use it whenever a launch fails with 429,
   quota or `resource_exhausted`, and whenever `supervise.py probe` finds a live
   hit you handle by hand.
-- `status` shows units, elapsed time, review and critic progress and spend.
+- `status` shows units, elapsed time, review and critic progress and spend;
+  `--json` includes `roles` metrics for reviewer/critic rounds, findings and
+  novel versus duplicate critic findings.
 - `usage` aggregates real tokens and cost per unit, role and model. The pipeline
   fills `tokens_in`/`tokens_out` from the server session; manual launches can
   still pass `--tokens-in`/`--tokens-out` to `task.py call`.
@@ -220,8 +222,9 @@ pipeline.py run-task --task SLUG [--max-concurrency N] [--resume] [--cleanup] [-
 ```
 
 Drives real server sessions through `agentapi.py`: worktree, brief, worker,
-report ingest, reviewers, critic (policy `advisory` by default; `required`
-blocks), failure forwarding, gates and merge. Session waits are bounded by
+report ingest, worker contract checks, reviewers, critic (policy `advisory` by
+default; `required` blocks), failure forwarding, gates and merge. Role selection
+skips families cooling down from quota/rate-limit/usage-limit errors. Session waits are bounded by
 `supervision.wait_for_session` with soft no-progress and hard deadlines; stalls
 interrupt/cancel jobs and retry within policy (max 2 per unit). See
 `references/pipeline.md` and `references/program.md`. Exit 0 when every unit is
@@ -304,7 +307,8 @@ and the structured report contract.
 python3 scripts/validate-models.py [--strict]
 ```
 
-Validates every model row against the live catalog, keeps model IDs out of
+Validates every model row against the live catalog, checks agent default
+variants and rejects paid (tier 2/3) agent defaults, keeps model IDs out of
 `SKILL.md`, and warns about stale dates and unlisted catalog models. Run it in
 preflight and before any task that changes models.
 

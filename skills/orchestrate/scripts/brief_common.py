@@ -64,12 +64,11 @@ def report_contract(ctx: dict) -> str:
             (
                 "- findings is required, ordered by severity with file:line; family is required (your model family).",
                 "- State the reviewed SHA you verified; a report for another SHA is void.",
+                "- FAIL requires at least one blocker or major finding.",
             )
         )
         if ctx["role"] == "critic":
-            lines.append(
-                "- FAIL requires at least one blocker or major finding; commands and acceptance are optional for a critic."
-            )
+            lines.append("- Commands and acceptance are optional for a critic.")
     elif ctx["role"] == "worker":
         lines.append(
             "- Report the HEAD SHA and a clean `git status --porcelain`; BLOCKED means no partial commit."
